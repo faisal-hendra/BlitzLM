@@ -82,12 +82,15 @@ export default function App() {
   const [status, setStatus] = useState({ text: "Starting…", kind: "idle" });
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(null);
-  const [moveOnImport, setMoveOnImport] = useState(false);
+  const [runtimeChoice, setRuntimeChoice] = useState(""); // "" = auto-select
   const [ctx, setCtx] = useState(65536);
   const [ngl, setNgl] = useState(99);
   const [port, setPort] = useState(8080);
   const [effort, setEffort] = useState("medium");
   const autoStarted = useRef(false);
+  const busyRef = useRef(false);
+  const pendingRefresh = useRef(false);
+  useEffect(() => { busyRef.current = busy; }, [busy]);
 
   const selected = state?.models?.find((m) => m.id === selectedId) ?? null;
   const running = !!state?.server_running;
@@ -100,10 +103,15 @@ export default function App() {
       if (s.last_model_id && s.models.some((m) => m.id === s.last_model_id)) return s.last_model_id;
       return s.models[0]?.id ?? null;
     });
+    setRuntimeChoice((prev) => {
+      if (prev && s.runtimes.some((r) => r.name === prev)) return prev;
+      if (s.last_runtime_name && s.runtimes.some((r) => r.name === s.last_runtime_name)) return s.last_runtime_name;
+      return "";
+    });
     return s;
   }, []);
 
-  async function startWith(model) {
+  async function startWith(model, runtimeName = null) {
     setBusy(true);
     setProgress({ downloaded: 0, total: 0, channel: "" });
     setStatus({ text: `Starting ${model.name}…`, kind: "busy" });
@@ -114,6 +122,7 @@ export default function App() {
         ngl: Math.max(0, Number(ngl) || 99),
         port: Math.min(65535, Math.max(1024, Number(port) || 8080)),
         effort,
+        runtimeName,
       });
       setStatus({ text: "Server running", kind: "ok" });
       await invoke("open_chat", { port: Number(port) || 8080 });
@@ -127,8 +136,8 @@ export default function App() {
   }
 
   const startSelected = useCallback(() => {
-    if (selected && !busy) startWith(selected);
-  }, [selected, busy, ctx, ngl, port, effort]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (selected && !busy) startWith(selected, runtimeChoice || null);
+  }, [selected, busy, ctx, ngl, port, effort, runtimeChoice]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     let cancelled = false;
@@ -148,7 +157,9 @@ export default function App() {
           if (s.models.length === 1 && !autoStarted.current) {
             autoStarted.current = true;
             setSelectedId(s.models[0].id);
-            setTimeout(() => startWith(s.models[0]), 350);
+            const rt = s.last_runtime_name && s.runtimes.some((r) => r.name === s.last_runtime_name)
+              ? s.last_runtime_name : null;
+            setTimeout(() => startWith(s.models[0], rt), 350);
           }
         }
       } catch (e) {
@@ -164,6 +175,27 @@ export default function App() {
     return () => { un.then((f) => f()).catch(() => {}); };
   }, []);
 
+  // Instant library updates: backend watcher emits when models/ or
+  // runtime/ changes on disk (manual drops included). Defer while a
+  // start/import is in flight, then refresh once.
+  useEffect(() => {
+    const un = listen("library-changed", () => {
+      if (busyRef.current) {
+        pendingRefresh.current = true;
+      } else {
+        refresh().catch(() => {});
+      }
+    });
+    return () => { un.then((f) => f()).catch(() => {}); };
+  }, [refresh]);
+
+  useEffect(() => {
+    if (!busy && pendingRefresh.current) {
+      pendingRefresh.current = false;
+      refresh().catch(() => {});
+    }
+  }, [busy, refresh]);
+
   useEffect(() => {
     let unlisten;
     getCurrentWindow()
@@ -173,7 +205,7 @@ export default function App() {
         if (!paths.length) return;
         setStatus({ text: `Importing ${paths.length} file(s)…`, kind: "busy" });
         try {
-          await invoke("import_paths", { paths, mode: moveOnImport ? "move" : "clone" });
+          await invoke("import_paths", { paths, mode: "clone" });
           setStatus({ text: "Import complete", kind: "ok" });
         } catch (e) {
           setStatus({ text: `Import failed: ${e}`, kind: "err" });
@@ -183,12 +215,12 @@ export default function App() {
       .then((f) => { unlisten = f; })
       .catch(() => {});
     return () => { if (unlisten) unlisten(); };
-  }, [moveOnImport, refresh]);
+  }, [refresh]);
 
   async function importViaDialog() {
     setStatus({ text: "Waiting for file selection…", kind: "busy" });
     try {
-      const names = await invoke("pick_and_import", { mode: moveOnImport ? "move" : "clone" });
+      const names = await invoke("pick_and_import", { mode: "clone" });
       setStatus(
         names?.length
           ? { text: `Imported: ${names.join(", ")}`, kind: "ok" }
@@ -274,10 +306,6 @@ export default function App() {
             </>
           )}
           <span className="spacer-flex" />
-          <label className="check small">
-            <input type="checkbox" checked={moveOnImport} onChange={(e) => setMoveOnImport(e.target.checked)} />
-            Move on import
-          </label>
         </div>
 
         <div className="scroll">
@@ -311,14 +339,8 @@ export default function App() {
                         <span className="mtext">
                           <span className="mname">{m.name}</span>
                           <span className="meta">
-                            {[m.arch, fmtBytes(m.size)].filter(Boolean).join(" · ")}
+                            {[m.arch, m.quant, fmtBytes(m.size)].filter(Boolean).join(" · ")}
                           </span>
-                        </span>
-                        <span className="spacer-flex" />
-                        {m.has_mmproj && <span className="chip vision">Vision</span>}
-                        <span className="chip mono">{m.quant}</span>
-                        <span className={`chip ${m.needs_fork ? "fork" : ""}`}>
-                          {m.needs_fork ? "Fork" : "Upstream"}
                         </span>
                       </li>
                     ))}
@@ -338,6 +360,15 @@ export default function App() {
                     <label>
                       Port
                       <input type="number" min="1024" max="65535" value={port} onChange={(e) => setPort(e.target.value)} />
+                    </label>
+                    <label>
+                      Runtime
+                      <select value={runtimeChoice} onChange={(e) => setRuntimeChoice(e.target.value)}>
+                        <option value="">Auto (recommended)</option>
+                        {(state?.runtimes ?? []).map((r) => (
+                          <option key={r.name} value={r.name}>{r.name}</option>
+                        ))}
+                      </select>
                     </label>
                     {selected?.is_bonsai && (
                       <label>

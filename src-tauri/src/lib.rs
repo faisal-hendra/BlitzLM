@@ -37,6 +37,9 @@ struct ModelInfo {
 
 #[derive(Debug, Clone, Serialize)]
 struct RuntimeInfo {
+    /// Folder name verbatim — this is the runtime's display/selection name.
+    name: String,
+    /// Inferred capability channel: "fork", "upstream", or "custom".
     channel: String,
     tag: String,
     path: String,
@@ -51,6 +54,7 @@ struct AppInfo {
     server_running: bool,
     port: u16,
     last_model_id: Option<String>,
+    last_runtime_name: Option<String>,
     migrated: bool,
 }
 
@@ -147,7 +151,7 @@ fn migrate_legacy(root: &Path) -> Result<bool, String> {
     let mut migrated = false;
 
     let local_runtime = root.join("runtime");
-    let has_runtime = find_runtime(root, "fork").is_some() || find_runtime(root, "upstream").is_some();
+    let has_runtime = !scan_runtimes(root).is_empty();
     let legacy_runtime = home.join("lmstudio-bonsai-2-27b-main").join("runtime");
     if !has_runtime && legacy_runtime.join(server_exe_name()).exists() {
         let dst = local_runtime.join("fork-legacy");
@@ -497,15 +501,15 @@ fn scan_runtimes(root: &Path) -> Vec<RuntimeInfo> {
                 continue;
             }
             let dirname = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let mut parts = dirname.splitn(2, '-');
-            let channel = parts.next().unwrap_or_default().to_string();
-            let tag = parts.next().unwrap_or_default().to_string();
+            let channel = infer_channel(&dirname);
+            let tag = dirname.clone();
             let mtime = fs::metadata(&dir)
                 .and_then(|m| m.modified())
                 .unwrap_or(SystemTime::UNIX_EPOCH);
             found.push((
                 mtime,
                 RuntimeInfo {
+                    name: dirname,
                     channel,
                     tag,
                     path: dir.to_string_lossy().into_owned(),
@@ -518,8 +522,25 @@ fn scan_runtimes(root: &Path) -> Vec<RuntimeInfo> {
     found.into_iter().map(|(_, r)| r).collect()
 }
 
+/// Capability inference from a runtime folder name. Display/selection
+/// always uses the folder name verbatim; this only guides auto-choice.
+fn infer_channel(dirname: &str) -> String {
+    let lower = dirname.to_lowercase();
+    if lower.starts_with("fork") || lower.contains("prism") {
+        "fork".to_string()
+    } else if lower.starts_with("upstream") {
+        "upstream".to_string()
+    } else {
+        "custom".to_string()
+    }
+}
+
 fn find_runtime(root: &Path, channel: &str) -> Option<RuntimeInfo> {
     scan_runtimes(root).into_iter().find(|r| r.channel == channel)
+}
+
+fn find_runtime_by_name(root: &Path, name: &str) -> Option<RuntimeInfo> {
+    scan_runtimes(root).into_iter().find(|r| r.name == name)
 }
 
 fn http_agent(timeout_secs: u64) -> ureq::Agent {
@@ -759,8 +780,25 @@ fn synthesize_macos_lib_links(runtime_dir: &Path) {
 #[cfg(not(target_os = "macos"))]
 fn synthesize_macos_lib_links(_runtime_dir: &Path) {}
 
-fn ensure_runtime(app: &AppHandle, root: &Path, channel: &str) -> Result<PathBuf, String> {
+fn ensure_runtime(
+    app: &AppHandle,
+    root: &Path,
+    channel: &str,
+    runtime_name: Option<&str>,
+) -> Result<PathBuf, String> {
+    // Explicit user pick (by folder name) wins.
+    if let Some(name) = runtime_name {
+        return match find_runtime_by_name(root, name) {
+            Some(rt) => Ok(PathBuf::from(rt.path)),
+            None => Err(format!("runtime '{name}' not found in ~/.blitzlm/runtime")),
+        };
+    }
+    // Auto: preferred channel first, then any manually installed runtime,
+    // and only download when nothing usable is present.
     if let Some(rt) = find_runtime(root, channel) {
+        return Ok(PathBuf::from(rt.path));
+    }
+    if let Some(rt) = scan_runtimes(root).into_iter().next() {
         return Ok(PathBuf::from(rt.path));
     }
     let (tag, url) = latest_release_asset(channel)?;
@@ -845,6 +883,7 @@ fn start_server_blocking(
     ngl: u32,
     port: u16,
     effort: String,
+    runtime_name: Option<String>,
 ) -> Result<String, String> {
     let (root, _) = ensure_layout()?;
     let models = scan_models(&root);
@@ -861,7 +900,7 @@ fn start_server_blocking(
     }
 
     let channel = if model.needs_fork { "fork" } else { "upstream" };
-    let runtime_dir = ensure_runtime(&app, &root, channel)?;
+    let runtime_dir = ensure_runtime(&app, &root, channel, runtime_name.as_deref())?;
     let server_bin = runtime_dir.join(server_exe_name());
     chmod_executable(&server_bin);
 
@@ -918,6 +957,14 @@ fn start_server_blocking(
             obj.insert("ctx".into(), serde_json::json!(ctx));
             obj.insert("ngl".into(), serde_json::json!(ngl));
             obj.insert("effort".into(), serde_json::json!(effort));
+            match &runtime_name {
+                Some(name) => {
+                    obj.insert("runtime_name".into(), serde_json::json!(name));
+                }
+                None => {
+                    obj.remove("runtime_name");
+                }
+            }
         }
         let _ = write_config(&root, &cfg);
     }
@@ -1028,6 +1075,10 @@ fn get_state_blocking(port: u16) -> Result<AppInfo, String> {
         server_running: healthy(port),
         port,
         last_model_id: cfg.get("last_model_id").and_then(|v| v.as_str()).map(str::to_string),
+        last_runtime_name: cfg
+            .get("runtime_name")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
         migrated,
     })
 }
@@ -1049,10 +1100,11 @@ async fn start_model(
     ngl: u32,
     port: u16,
     effort: String,
+    runtime_name: Option<String>,
 ) -> Result<String, String> {
     let shared = inner.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        start_server_blocking(app, shared, model_id, ctx, ngl, port, effort)
+        start_server_blocking(app, shared, model_id, ctx, ngl, port, effort, runtime_name)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1152,6 +1204,41 @@ fn open_data_dir() -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
+// Library watcher: polls a cheap signature of models/ + runtime/ once a
+// second and emits "library-changed" so the UI refreshes instantly when
+// files are dropped in (or a manual runtime folder appears).
+// ---------------------------------------------------------------------------
+
+fn mtime_nanos(path: &Path) -> u128 {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
+}
+
+fn library_signature(root: &Path) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for rt in scan_runtimes(root) {
+        parts.push(format!("R:{}:{}", rt.name, mtime_nanos(Path::new(&rt.path))));
+    }
+    let mut ggufs = Vec::new();
+    collect_gguf(&root.join("models"), &mut ggufs);
+    ggufs.sort();
+    for p in ggufs {
+        let size = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+        parts.push(format!(
+            "M:{}:{}:{}",
+            p.to_string_lossy(),
+            size,
+            mtime_nanos(&p)
+        ));
+    }
+    parts.join("\n")
+}
+
+// ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
 
@@ -1188,6 +1275,34 @@ pub fn run() {
                     }
                 });
             }
+            // Instant library detection: watch models/ + runtime/ and
+            // tell the frontend to refresh whenever anything appears,
+            // disappears, or is replaced.
+            let watcher_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let mut last = data_dir().map(|r| library_signature(&r)).unwrap_or_default();
+                loop {
+                    std::thread::sleep(Duration::from_secs(1));
+                    let Ok(root) = data_dir() else { continue };
+                    let sig = library_signature(&root);
+                    if sig != last {
+                        last = sig;
+                        let _ = fs::create_dir_all(root.join("logs"));
+                        if let Ok(mut f) = fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(root.join("logs").join("app.log"))
+                        {
+                            let secs = SystemTime::now()
+                                .duration_since(SystemTime::UNIX_EPOCH)
+                                .map(|d| d.as_secs())
+                                .unwrap_or(0);
+                            let _ = writeln!(f, "[{secs}] library changed");
+                        }
+                        let _ = watcher_handle.emit("library-changed", ());
+                    }
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

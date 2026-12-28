@@ -61,17 +61,17 @@ On launch the app ensures `~/.blitzlm/` exists, then scans `models/`:
 
 Model detection: recursive `*.gguf` scan, grouped (split GGUFs
 `-00001-of-xxxxx` count as one model), mmproj/draft companions paired by
-folder + filename, plus a cheap GGUF header parse in Swift (architecture,
-parameter count, quant, context, tensor-type IDs) for badges and runtime
-selection. The folder is also watched while running (FSEvents) so files
-dropped in appear without relaunch.
+folder + filename, plus a cheap GGUF header parse in Rust (architecture,
+parameter count, quant, context, tensor-type IDs) for runtime selection.
+Both `models/` and `runtime/` are watched while running (1s signature
+poll emitting `library-changed`) so files dropped in appear instantly.
 
 ## Import
 
 - "Import GGUF…" (`NSOpenPanel`, multi-select) and drag-and-drop onto the
   window or Dock icon.
-- Default import action: **clone-copy** (APFS copy-on-write via `cp -c` —
-  instant, ~zero extra disk). "Move file" is an explicit opt-in option.
+- Import action: **clone-copy only** (APFS copy-on-write via `cp -c` —
+  instant, ~zero extra disk).
 - Destination: `models/<sanitized-name>/`; name collisions get `-2`, `-3`.
 - After import: header validation; if the file needs a runtime that
   isn't installed yet, offer to download it (see below) rather than
@@ -100,6 +100,13 @@ Rules:
   `chmod +x` on binaries, and records the version.
 - A manual "Check for runtime updates" later; never swap a runtime under
   a running server.
+- Manually installed runtimes: any folder under `runtime/` containing
+  `llama-server` directly is detected instantly (watcher above) and shown
+  in the runtime picker **by its folder name verbatim** — no naming
+  convention required. The picker defaults to "Auto (recommended)"
+  (channel inferred from the name: `fork*`/`*prism*` → fork, `upstream*`
+  → upstream, anything else → custom, usable for any model); any detected
+  runtime is a fallback before downloading, and the user's pick wins.
 - Guardrail: upstream builds older than b11556 load Bonsai `Q2_0` files
   but produce gibberish (missing Hadamard transform) — the app always
   fetches latest, and pins a minimum known-good version per channel.
