@@ -1085,15 +1085,24 @@ fn import_paths(paths: Vec<String>, mode: String) -> Result<Vec<String>, String>
 }
 
 #[tauri::command]
-fn pick_and_import(app: AppHandle, mode: String) -> Result<Vec<String>, String> {
-    let files = app
-        .dialog()
+async fn pick_and_import(app: AppHandle, mode: String) -> Result<Vec<String>, String> {
+    // Use the callback-based picker, NOT blocking_pick_files(): on macOS
+    // the blocking variant deadlocks the app when the dialog is cancelled.
+    let (tx, rx) = std::sync::mpsc::channel::<Option<Vec<FilePath>>>();
+    app.dialog()
         .file()
         .set_title("Import GGUF models")
         .add_filter("GGUF models", &["gguf"])
-        .blocking_pick_files();
+        .pick_files(move |files| {
+            let _ = tx.send(files);
+        });
+    let files = tauri::async_runtime::spawn_blocking(move || rx.recv())
+        .await
+        .map_err(|e| e.to_string())?
+        .ok()
+        .flatten();
     let Some(files) = files else {
-        return Ok(Vec::new());
+        return Ok(Vec::new()); // cancelled
     };
     let paths: Vec<PathBuf> = files
         .into_iter()
@@ -1102,7 +1111,9 @@ fn pick_and_import(app: AppHandle, mode: String) -> Result<Vec<String>, String> 
             FilePath::Url(u) => u.to_file_path().ok(),
         })
         .collect();
-    import_paths_blocking(paths, &mode)
+    tauri::async_runtime::spawn_blocking(move || import_paths_blocking(paths, &mode))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
