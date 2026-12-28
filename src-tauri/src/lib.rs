@@ -440,7 +440,9 @@ fn scan_models(root: &Path) -> Vec<ModelInfo> {
             .to_string_lossy()
             .replace('\\', "/");
         models.push(ModelInfo {
-            name: meta.name.clone().unwrap_or_else(|| split_base_key(&file_name)),
+            // Filename, not GGUF general.name: some converters write junk
+            // there (e.g. PrismML's Bonsai files literally say "Hf").
+            name: split_base_key(&file_name),
             path: main.to_string_lossy().into_owned(),
             size,
             arch: meta.arch.clone(),
