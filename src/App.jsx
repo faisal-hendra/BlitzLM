@@ -105,7 +105,6 @@ export default function App() {
   const [ngl, setNgl] = useState(99);
   const [port, setPort] = useState(8080);
   const [effort, setEffort] = useState("medium");
-  const autoStarted = useRef(false);
   const busyRef = useRef(false);
   const pendingRefresh = useRef(false);
   useEffect(() => {
@@ -186,16 +185,6 @@ export default function App() {
             text: `${s.models.length} model${s.models.length > 1 ? "s" : ""} available`,
             kind: "idle",
           });
-          if (s.models.length === 1 && !autoStarted.current) {
-            autoStarted.current = true;
-            setSelectedId(s.models[0].id);
-            const rt =
-              s.last_runtime_name &&
-              s.runtimes.some((r) => r.name === s.last_runtime_name)
-                ? s.last_runtime_name
-                : null;
-            setTimeout(() => startWith(s.models[0], rt), 350);
-          }
         }
       } catch (e) {
         if (!cancelled)
