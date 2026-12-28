@@ -1,4 +1,4 @@
-//! BlitzLM backend: model library management, llama.cpp runtime
+`//! BlitzLM backend: model library management, llama.cpp runtime
 //! auto-download (upstream + PrismML fork channels), llama-server
 //! lifecycle, and opening the server's web UI in a native window.
 //! All user data lives in `~/.blitzlm/` (see DESIGN.md).
@@ -58,6 +58,7 @@ struct AppInfo {
     port: u16,
     last_model_id: Option<String>,
     last_runtime_name: Option<String>,
+    system_prompt: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -827,6 +828,7 @@ fn start_server_blocking(
     port: u16,
     effort: String,
     runtime_name: Option<String>,
+    system_prompt: String,
 ) -> Result<String, String> {
     let root = ensure_layout()?;
     let models = scan_models(&root);
@@ -887,6 +889,10 @@ fn start_server_blocking(
         args.push("--mmproj".into());
         args.push(mmproj.clone());
     }
+    if !system_prompt.is_empty() {
+        args.push("--system-prompt".into());
+        args.push(system_prompt.clone());
+    }
 
     let log_path = root.join("logs").join("server.log");
     let log_out = fs::OpenOptions::new()
@@ -912,6 +918,7 @@ fn start_server_blocking(
             obj.insert("ctx".into(), serde_json::json!(ctx));
             obj.insert("ngl".into(), serde_json::json!(ngl));
             obj.insert("effort".into(), serde_json::json!(effort));
+            obj.insert("system_prompt".into(), serde_json::json!(system_prompt));
             match &runtime_name {
                 Some(name) => {
                     obj.insert("runtime_name".into(), serde_json::json!(name));
@@ -1052,6 +1059,10 @@ fn get_state_blocking(port: u16) -> Result<AppInfo, String> {
             .get("runtime_name")
             .and_then(|v| v.as_str())
             .map(str::to_string),
+        system_prompt: cfg
+            .get("system_prompt")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
     })
 }
 
@@ -1073,10 +1084,21 @@ async fn start_model(
     port: u16,
     effort: String,
     runtime_name: Option<String>,
+    system_prompt: String,
 ) -> Result<String, String> {
     let shared = inner.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        start_server_blocking(app, shared, model_id, ctx, ngl, port, effort, runtime_name)
+        start_server_blocking(
+            app,
+            shared,
+            model_id,
+            ctx,
+            ngl,
+            port,
+            effort,
+            runtime_name,
+            system_prompt,
+        )
     })
     .await
     .map_err(|e| e.to_string())?

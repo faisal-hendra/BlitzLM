@@ -311,7 +311,8 @@ h2 {
     border-top: 1px solid var(--divider);
 }
 .row input,
-.row select {
+.row select,
+.row textarea {
     width: 184px;
     height: 32px;
     padding: 0 10px;
@@ -320,12 +321,27 @@ h2 {
     background: transparent;
     font-variant-numeric: tabular-nums;
 }
-.row input {
-    text-align: right;
+.row textarea {
+    height: auto;
+    min-height: 88px;
+    padding: 6px 10px;
+    line-height: 1.45;
+    resize: vertical;
+    text-align: left;
+}
+.row.tall {
+    height: auto;
+    min-height: 112px;
+    align-items: flex-start;
+    padding-top: 8px;
+    padding-bottom: 8px;
 }
 .row select option {
     background: var(--card);
     color: var(--foreground);
+}
+.row input {
+    text-align: right;
 }
 
 /* Buttons: pills, like the composer's round controls */
@@ -408,6 +424,9 @@ h2 {
 }
 .message.err {
     color: color-mix(in oklab, var(--err) 80%, var(--foreground));
+}
+.message.warn {
+    color: color-mix(in oklab, var(--warn) 80%, var(--foreground));
 }
 progress {
     display: block;

@@ -105,6 +105,7 @@ export default function App() {
   const [ngl, setNgl] = useState(99);
   const [port, setPort] = useState(8080);
   const [effort, setEffort] = useState("medium");
+  const [systemPrompt, setSystemPrompt] = useState("");
   const busyRef = useRef(false);
   const pendingRefresh = useRef(false);
   useEffect(() => {
@@ -117,6 +118,7 @@ export default function App() {
   const refresh = useCallback(async () => {
     const s = await invoke("get_state");
     setState(s);
+    setSystemPrompt(s.system_prompt ?? "");
     if (s.server_running && s.port) setPort(s.port);
     setSelectedId((prev) => {
       if (prev && s.models.some((m) => m.id === prev)) return prev;
@@ -141,7 +143,7 @@ export default function App() {
     setProgress({ downloaded: 0, total: 0, channel: "" });
     setStatus({ text: `Starting ${model.name}…`, kind: "busy" });
     try {
-      await invoke("start_model", {
+      const result = await invoke("start_model", {
         modelId: model.id,
         ctx: Math.max(512, Number(ctx) || 65536),
         ngl:
@@ -151,8 +153,16 @@ export default function App() {
         port: Math.min(65535, Math.max(1024, Number(port) || 8080)),
         effort,
         runtimeName,
+        systemPrompt,
       });
-      setStatus({ text: "Server running", kind: "ok" });
+      if (result === "started-without-system-prompt") {
+        setStatus({
+          text: "This llama.cpp build doesn't support custom system prompts — the prompt was cleared",
+          kind: "warn",
+        });
+      } else {
+        setStatus({ text: "Server running", kind: "ok" });
+      }
       await invoke("open_chat", { port: Number(port) || 8080 });
     } catch (e) {
       setStatus({ text: `Failed to start: ${e}`, kind: "err" });
@@ -165,7 +175,7 @@ export default function App() {
 
   const startSelected = useCallback(() => {
     if (selected && !busy) startWith(selected, runtimeChoice || null);
-  }, [selected, busy, ctx, ngl, port, effort, runtimeChoice]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selected, busy, ctx, ngl, port, effort, runtimeChoice, systemPrompt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     let cancelled = false;
@@ -319,6 +329,7 @@ export default function App() {
         : "idle";
   const showMessage =
     status.kind === "err" ||
+    status.kind === "warn" ||
     status.kind === "busy" ||
     status.text.startsWith("Import");
 
@@ -474,6 +485,14 @@ export default function App() {
                         </option>
                       ))}
                     </select>
+                  </label>
+                  <label className="row tall">
+                    <span>System prompt</span>
+                    <textarea
+                      value={systemPrompt}
+                      onChange={(e) => setSystemPrompt(e.target.value)}
+                      placeholder="e.g. You are a helpful, concise assistant."
+                    />
                   </label>
                   {selected?.is_bonsai && (
                     <label className="row">
