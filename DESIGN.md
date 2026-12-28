@@ -1,7 +1,8 @@
 # BlitzLM — design draft
 
-Status: draft. No app code yet. This document records the decisions made
-while brainstorming; adjust freely before implementation.
+Status: **P1 implemented** as a minimal Tauri app (Rust backend in
+`src-tauri/src/lib.rs`, vanilla JS launcher in `src-ui/`). The design
+decisions below are implemented as described; P2/P3 items are future work.
 
 ## Concept
 

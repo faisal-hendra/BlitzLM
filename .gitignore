@@ -1,5 +1,8 @@
-# Built app bundles and Swift build products
+# Built app bundles and build products
 *.app/
+target/
+node_modules/
+src-tauri/gen/
 .build/
 DerivedData/
 xcuserdata/
