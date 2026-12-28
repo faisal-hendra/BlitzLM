@@ -97,7 +97,15 @@ Rules:
   unless the model requires the fork), verifies the archive, extracts it
   **preserving symlinks** (dropping versioned-library symlinks causes the
   macOS `dyld: Library not loaded: @rpath/libllama-common.0.dylib` bug),
-  `chmod +x` on binaries, and records the version.
+  `chmod +x` on binaries, and records the version. At launch, when the
+  runtime folder is empty, the latest build downloads in the background
+  (channel from the last/only model; a Start press during the download
+  waits for it instead of downloading twice).
+- Manually added runtimes are **prepared in place on detection** (and at
+  start): on macOS the `com.apple.quarantine` attribute is stripped
+  recursively within that runtime folder only (Safari-downloaded builds
+  are otherwise Gatekeeper-blocked), binaries get `chmod +x`, and missing
+  versioned `lib*.dylib` links are synthesized.
 - A manual "Check for runtime updates" later; never swap a runtime under
   a running server.
 - Manually installed runtimes: any folder under `runtime/` containing

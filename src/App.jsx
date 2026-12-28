@@ -212,10 +212,19 @@ export default function App() {
 
   useEffect(() => {
     const un = listen("download-progress", (e) => setProgress(e.payload));
+    const un2 = listen("runtime-downloaded", (e) => {
+      setProgress(null);
+      setStatus({
+        text: `Runtime downloaded: ${e.payload?.name ?? ""}`,
+        kind: "ok",
+      });
+      refresh().catch(() => {});
+    });
     return () => {
       un.then((f) => f()).catch(() => {});
+      un2.then((f) => f()).catch(() => {});
     };
-  }, []);
+  }, [refresh]);
 
   // Instant library updates: backend watcher emits when models/ or
   // runtime/ changes on disk (manual drops included). Defer while a
@@ -313,7 +322,7 @@ export default function App() {
       : 0;
   const models = state?.models ?? [];
   const modelCount = models.length;
-  const downloading = busy && progress?.total > 0;
+  const downloading = (busy || !!progress) && progress?.total > 0;
 
   const serverLabel = running
     ? `Running on port ${port}`
@@ -513,7 +522,7 @@ export default function App() {
           )}
         </div>
 
-        {(modelCount > 0 || showMessage) && (
+        {(modelCount > 0 || showMessage || downloading) && (
           <footer className="actionbar">
             {downloading && (
               <progress max="100" value={pct} aria-label="Download progress" />

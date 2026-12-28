@@ -313,7 +313,7 @@ h2 {
 .row input,
 .row select,
 .row textarea {
-    width: 184px;
+    width: 192px;
     height: 32px;
     padding: 0 10px;
     border: 1px solid var(--input);

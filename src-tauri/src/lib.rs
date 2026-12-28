@@ -1,4 +1,4 @@
-`//! BlitzLM backend: model library management, llama.cpp runtime
+//! BlitzLM backend: model library management, llama.cpp runtime
 //! auto-download (upstream + PrismML fork channels), llama-server
 //! lifecycle, and opening the server's web UI in a native window.
 //! All user data lives in `~/.blitzlm/` (see DESIGN.md).
@@ -72,6 +72,7 @@ struct DownloadProgress {
 struct Inner {
     child: Option<Child>,
     port: u16,
+    downloading: bool,
 }
 
 type SharedInner = Arc<Mutex<Inner>>;
@@ -722,28 +723,92 @@ fn synthesize_macos_lib_links(runtime_dir: &Path) {
 #[cfg(not(target_os = "macos"))]
 fn synthesize_macos_lib_links(_runtime_dir: &Path) {}
 
+/// Make a runtime folder executable in place. Manually dropped-in builds
+/// (e.g. extracted from a Safari download) carry `com.apple.quarantine`
+/// on every file, so Gatekeeper refuses to run them ("cannot be opened
+/// because Apple cannot check it for malicious software" / killed on
+/// launch). Scoped strictly to this app's own runtime directory: strip
+/// quarantine, restore +x on the binaries, and repair macOS lib links.
+/// Idempotent — safe to call on every detection.
+fn prepare_runtime_dir(runtime_dir: &Path) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("/usr/bin/xattr")
+            .arg("-dr")
+            .arg("com.apple.quarantine")
+            .arg(runtime_dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        synthesize_macos_lib_links(runtime_dir);
+    }
+    chmod_executable(&runtime_dir.join(server_exe_name()));
+    #[cfg(unix)]
+    if let Ok(entries) = fs::read_dir(runtime_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("llama-") || name.starts_with("ggml-") {
+                chmod_executable(&path);
+            }
+        }
+    }
+}
+
 fn ensure_runtime(
     app: &AppHandle,
     root: &Path,
     channel: &str,
     runtime_name: Option<&str>,
+    inner: &SharedInner,
 ) -> Result<PathBuf, String> {
     // Explicit user pick (by folder name) wins.
     if let Some(name) = runtime_name {
         return match find_runtime_by_name(root, name) {
-            Some(rt) => Ok(PathBuf::from(rt.path)),
+            Some(rt) => {
+                let path = PathBuf::from(&rt.path);
+                prepare_runtime_dir(&path);
+                Ok(path)
+            }
             None => Err(format!("runtime '{name}' not found in ~/.blitzlm/runtime")),
         };
     }
     // Auto: preferred channel first, then any manually installed runtime,
     // and only download when nothing usable is present.
     if let Some(rt) = find_runtime(root, channel) {
-        return Ok(PathBuf::from(rt.path));
+        let path = PathBuf::from(&rt.path);
+        prepare_runtime_dir(&path);
+        return Ok(path);
     }
     if let Some(rt) = scan_runtimes(root).into_iter().next() {
-        return Ok(PathBuf::from(rt.path));
+        let path = PathBuf::from(&rt.path);
+        prepare_runtime_dir(&path);
+        return Ok(path);
     }
-    let (tag, url) = latest_release_asset(channel)?;
+    // Nothing installed: download the latest build for this channel —
+    // unless the background launch download (or a concurrent Start) is
+    // already on it, in which case wait for that install to land.
+    {
+        let mut guard = inner.lock().map_err(|_| "internal state lock poisoned".to_string())?;
+        if guard.downloading {
+            drop(guard);
+            for _ in 0..300 {
+                if let Some(rt) = scan_runtimes(root).into_iter().next() {
+                    let path = PathBuf::from(&rt.path);
+                    prepare_runtime_dir(&path);
+                    return Ok(path);
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            return Err("timed out waiting for the runtime download to finish".into());
+        }
+        guard.downloading = true;
+    }
+    let download_result = (|| -> Result<PathBuf, String> {
+        let (tag, url) = latest_release_asset(channel)?;
     let archive_name = url
         .rsplit('/')
         .next()
@@ -772,10 +837,22 @@ fn ensure_runtime(
     if dest.exists() {
         let _ = fs::remove_dir_all(&dest);
     }
-    fs::rename(&extracted_root, &dest).map_err(|e| format!("failed to install runtime: {e}"))?;
-    let _ = fs::remove_dir_all(&stage);
-    chmod_executable(&dest.join(server_exe_name()));
-    synthesize_macos_lib_links(&dest);
+        fs::rename(&extracted_root, &dest).map_err(|e| format!("failed to install runtime: {e}"))?;
+        let _ = fs::remove_dir_all(&stage);
+        prepare_runtime_dir(&dest);
+        Ok(dest)
+    })();
+    if let Ok(mut guard) = inner.lock() {
+        guard.downloading = false;
+    }
+    let dest = download_result?;
+    let _ = app.emit(
+        "runtime-downloaded",
+        serde_json::json!({
+            "channel": channel,
+            "name": dest.file_name().unwrap_or_default().to_string_lossy(),
+        }),
+    );
     Ok(dest)
 }
 
@@ -847,7 +924,7 @@ fn start_server_blocking(
     }
 
     let channel = if model.needs_fork { "fork" } else { "upstream" };
-    let runtime_dir = ensure_runtime(&app, &root, channel, runtime_name.as_deref())?;
+    let runtime_dir = ensure_runtime(&app, &root, channel, runtime_name.as_deref(), &inner)?;
     let server_bin = runtime_dir.join(server_exe_name());
     chmod_executable(&server_bin);
 
@@ -1220,6 +1297,46 @@ fn mtime_nanos(path: &Path) -> u128 {
         .unwrap_or(0)
 }
 
+fn runtime_signature(root: &Path) -> String {
+    scan_runtimes(root)
+        .iter()
+        .map(|rt| format!("{}:{}", rt.name, mtime_nanos(Path::new(&rt.path))))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn append_app_log(root: &Path, msg: &str) {
+    let _ = fs::create_dir_all(root.join("logs"));
+    if let Ok(mut f) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root.join("logs").join("app.log"))
+    {
+        let secs = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(f, "[{secs}] {msg}");
+    }
+}
+
+/// Channel for the launch-time auto-download when no runtime exists:
+/// the last-used (or only) model's requirement, else upstream.
+fn default_channel_for_autodownload(root: &Path) -> &'static str {
+    let cfg = read_config(root);
+    let models = scan_models(root);
+    let chosen = models
+        .iter()
+        .find(|m| {
+            cfg.get("last_model_id").and_then(|v| v.as_str()) == Some(m.id.as_str())
+        })
+        .or_else(|| models.first());
+    match chosen {
+        Some(m) if m.needs_fork => "fork",
+        _ => "upstream",
+    }
+}
+
 fn library_signature(root: &Path) -> String {
     let mut parts: Vec<String> = Vec::new();
     for rt in scan_runtimes(root) {
@@ -1252,6 +1369,7 @@ pub fn run() {
     let shared: SharedInner = Arc::new(Mutex::new(Inner {
         child: None,
         port: 8080,
+        downloading: false,
     }));
     // SIGTERM/SIGINT: stop the child server instead of orphaning it
     // (the window-close handler only covers ⌘Q / closing the window).
@@ -1282,6 +1400,36 @@ pub fn run() {
                     }
                 });
             }
+            // No runtime installed yet: download the latest llama.cpp
+            // build in the background (channel by last/only model).
+            // ensure_runtime's downloading flag prevents a duplicate
+            // download if the user hits Start meanwhile.
+            {
+                let bg_handle = app.handle().clone();
+                let bg_inner = app
+                    .try_state::<SharedInner>()
+                    .map(|s| s.inner().clone());
+                if let Some(shared_bg) = bg_inner {
+                    std::thread::spawn(move || {
+                        let Ok(root) = data_dir() else { return };
+                        if ensure_layout().is_err() || !scan_runtimes(&root).is_empty() {
+                            return;
+                        }
+                        let channel = default_channel_for_autodownload(&root);
+                        append_app_log(
+                            &root,
+                            &format!("no runtime found — downloading latest ({channel})"),
+                        );
+                        match ensure_runtime(&bg_handle, &root, channel, None, &shared_bg) {
+                            Ok(p) => append_app_log(
+                                &root,
+                                &format!("runtime installed: {}", p.display()),
+                            ),
+                            Err(e) => append_app_log(&root, &format!("runtime download failed: {e}")),
+                        }
+                    });
+                }
+            }
             // Instant library detection: watch models/ + runtime/ and
             // tell the frontend to refresh whenever anything appears,
             // disappears, or is replaced.
@@ -1290,9 +1438,20 @@ pub fn run() {
                 let mut last = data_dir()
                     .map(|r| library_signature(&r))
                     .unwrap_or_default();
+                let mut prepared = String::new();
                 loop {
                     std::thread::sleep(Duration::from_secs(1));
                     let Ok(root) = data_dir() else { continue };
+                    // Dequarantine + chmod + lib-link repair for any newly
+                    // detected runtime (manual drops included), once per
+                    // runtime-folder state.
+                    let rt_sig = runtime_signature(&root);
+                    if rt_sig != prepared {
+                        prepared = rt_sig;
+                        for rt in scan_runtimes(&root) {
+                            prepare_runtime_dir(Path::new(&rt.path));
+                        }
+                    }
                     let sig = library_signature(&root);
                     if sig != last {
                         last = sig;
