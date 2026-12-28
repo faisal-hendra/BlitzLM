@@ -3,16 +3,85 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
-// BlitzLM launcher UI (React). Mirrors DESIGN.md startup rules:
-// 0 models -> import prompt, 1 -> auto-load, >=2 -> picker. The chat
-// itself is the llama.cpp web UI, opened in a native window by the
-// backend (open_chat) once the server is healthy.
+// BlitzLM launcher UI (React). Layout/proportions mirror the llama.cpp
+// chat GUI: floating rounded sidebar, plain canvas, centered column,
+// pill controls. Mirrors DESIGN.md startup rules: 0 models -> import
+// prompt, 1 -> auto-load, >=2 -> picker. Chat itself is the llama.cpp
+// web UI, opened in a native window by the backend (open_chat).
+
+function Icon({ children, size = 18 }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {children}
+    </svg>
+  );
+}
+const Icons = {
+  bolt: (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M13 2 4.5 13.5H11L9.8 22l8.7-11.5H12L13 2z" />
+    </svg>
+  ),
+  cube: (
+    <Icon>
+      <path d="M21 8 12 3 3 8v8l9 5 9-5V8z" />
+      <path d="M3 8l9 5 9-5" />
+      <path d="M12 13v8" />
+    </Icon>
+  ),
+  import: (
+    <Icon>
+      <path d="M12 3v11" />
+      <path d="m7 10 5 5 5-5" />
+      <path d="M4 21h16" />
+      <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+    </Icon>
+  ),
+  folder: (
+    <Icon>
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+    </Icon>
+  ),
+  sliders: (
+    <Icon>
+      <path d="M4 6h9" /><circle cx="17" cy="6" r="2" /><path d="M20 6h-1" />
+      <path d="M4 12h3" /><circle cx="11" cy="12" r="2" /><path d="M13 12h7" />
+      <path d="M4 18h11" /><circle cx="19" cy="18" r="2" /><path d="M21 18h-0" />
+    </Icon>
+  ),
+  chat: (
+    <Icon>
+      <path d="M21 11.5a8.38 8.38 0 0 1-9.5 8.4L4 21l1.1-5.5A8.5 8.5 0 1 1 21 11.5z" />
+    </Icon>
+  ),
+  play: (
+    <Icon size="16">
+      <path d="M12 19V5" /><path d="m5 12 7-7 7 7" />
+    </Icon>
+  ),
+  stop: (
+    <Icon size="15">
+      <rect x="6" y="6" width="12" height="12" rx="2" />
+    </Icon>
+  ),
+};
+
 export default function App() {
   const [state, setState] = useState(null);
   const [selectedId, setSelectedId] = useState(null);
   const [status, setStatus] = useState({ text: "Starting…", kind: "idle" });
   const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState(null); // {downloaded,total,channel}
+  const [progress, setProgress] = useState(null);
   const [moveOnImport, setMoveOnImport] = useState(false);
   const [ctx, setCtx] = useState(65536);
   const [ngl, setNgl] = useState(99);
@@ -34,23 +103,19 @@ export default function App() {
     return s;
   }, []);
 
-  const startSelected = useCallback(async () => {
-    if (!selected || busy) return;
+  async function startWith(model) {
     setBusy(true);
     setProgress({ downloaded: 0, total: 0, channel: "" });
-    setStatus({ text: `Starting ${selected.name}…`, kind: "busy" });
+    setStatus({ text: `Starting ${model.name}…`, kind: "busy" });
     try {
-      const result = await invoke("start_model", {
-        modelId: selected.id,
+      await invoke("start_model", {
+        modelId: model.id,
         ctx: Math.max(512, Number(ctx) || 65536),
         ngl: Math.max(0, Number(ngl) || 99),
         port: Math.min(65535, Math.max(1024, Number(port) || 8080)),
         effort,
       });
-      setStatus({
-        text: result === "attached" ? "Attached to the already-running server" : "Server running",
-        kind: "ok",
-      });
+      setStatus({ text: "Server running", kind: "ok" });
       await invoke("open_chat", { port: Number(port) || 8080 });
     } catch (e) {
       setStatus({ text: `Failed to start: ${e}`, kind: "err" });
@@ -59,9 +124,12 @@ export default function App() {
       setProgress(null);
       refresh().catch(() => {});
     }
-  }, [selected, busy, ctx, ngl, port, effort, refresh]);
+  }
 
-  // Initial load + status text + auto-load a single model.
+  const startSelected = useCallback(() => {
+    if (selected && !busy) startWith(selected);
+  }, [selected, busy, ctx, ngl, port, effort]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -79,7 +147,6 @@ export default function App() {
           });
           if (s.models.length === 1 && !autoStarted.current) {
             autoStarted.current = true;
-            // selectedId state may not have landed yet; start via the model we know exists.
             setSelectedId(s.models[0].id);
             setTimeout(() => startWith(s.models[0]), 350);
           }
@@ -92,32 +159,11 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function startWith(model) {
-    setBusy(true);
-    setProgress({ downloaded: 0, total: 0, channel: "" });
-    setStatus({ text: `Starting ${model.name}…`, kind: "busy" });
-    try {
-      await invoke("start_model", {
-        modelId: model.id, ctx: 65536, ngl: 99, port: 8080, effort: "medium",
-      });
-      setStatus({ text: "Server running", kind: "ok" });
-      await invoke("open_chat", { port: 8080 });
-    } catch (e) {
-      setStatus({ text: `Failed to start: ${e}`, kind: "err" });
-    } finally {
-      setBusy(false);
-      setProgress(null);
-      refresh().catch(() => {});
-    }
-  }
-
-  // Runtime download progress.
   useEffect(() => {
     const un = listen("download-progress", (e) => setProgress(e.payload));
     return () => { un.then((f) => f()).catch(() => {}); };
   }, []);
 
-  // Drag & drop GGUF files onto the window.
   useEffect(() => {
     let unlisten;
     getCurrentWindow()
@@ -176,140 +222,162 @@ export default function App() {
   }
 
   const pct = progress && progress.total > 0 ? Math.round((progress.downloaded / progress.total) * 100) : 0;
+  const modelCount = state?.models?.length ?? 0;
 
   return (
-    <div className="app">
-      <header>
-        <div className="brand">
-          <h1>BlitzLM</h1>
-          <span className="tagline">llama.cpp, without the faff</span>
+    <div className="shell">
+      <aside className="sidebar">
+        <div className="logo-row">
+          <span className="logo-badge">{Icons.bolt}</span>
+          <span className="logo-text">BlitzLM</span>
         </div>
-        <div className="header-actions">
-          <button className="btn ghost" onClick={() => invoke("open_data_dir").catch(() => {})}>
-            Data folder
-          </button>
-          <button className="btn primary" onClick={importViaDialog}>
-            Import GGUF…
-          </button>
-        </div>
-      </header>
 
-      <main>
-        <section className="statusbar" aria-live="polite">
+        <nav className="nav">
+          <button className="nav-item active" type="button">
+            {Icons.cube}<span className="nav-label">Models</span>
+          </button>
+          <button className="nav-item" type="button" onClick={importViaDialog}>
+            {Icons.import}<span className="nav-label">Import GGUF</span>
+          </button>
+          <button
+            className="nav-item"
+            type="button"
+            disabled={!running}
+            onClick={() => invoke("open_chat", { port: Number(port) || 8080 }).catch(() => {})}
+          >
+            {Icons.chat}<span className="nav-label">Open chat</span>
+          </button>
+          <button className="nav-item" type="button" onClick={() => invoke("open_data_dir").catch(() => {})}>
+            {Icons.folder}<span className="nav-label">Data folder</span>
+          </button>
+        </nav>
+
+        <div className="sidebar-foot">
           <span className={`dot ${status.kind}`} />
-          <span>{status.text}</span>
-          {busy && (
-            <progress className="progress" max="100" value={pct}>
-              {pct}%
-            </progress>
-          )}
+          <span className="sidebar-status nav-label">
+            {running ? "Server running" : busy ? "Working…" : `${modelCount} model${modelCount === 1 ? "" : "s"}`}
+          </span>
+        </div>
+      </aside>
+
+      <main className="main">
+        <div className="topbar">
+          <span className="tab active">
+            <span className={`dot ${status.kind}`} /> {status.text}
+          </span>
           {busy && progress && progress.total > 0 && (
-            <span className="muted">
-              {progress.channel} · {fmtBytes(progress.downloaded)} / {fmtBytes(progress.total)}
-            </span>
+            <>
+              <progress className="progress" max="100" value={pct} />
+              <span className="muted small">
+                {progress.channel} · {fmtBytes(progress.downloaded)} / {fmtBytes(progress.total)} ({pct}%)
+              </span>
+            </>
           )}
-        </section>
+          <span className="spacer-flex" />
+          <label className="check small">
+            <input type="checkbox" checked={moveOnImport} onChange={(e) => setMoveOnImport(e.target.checked)} />
+            Move on import
+          </label>
+        </div>
 
-        {state && state.models.length === 0 && (
-          <section className="card empty">
-            <h2>No models yet</h2>
-            <p>
-              Import a <code>.gguf</code> file to get started. BlitzLM will clone-copy it into{" "}
-              <code>~/.blitzlm/models/</code> (instant on an APFS volume) and download a llama.cpp
-              runtime for it.
-            </p>
-            <div className="row">
-              <button className="btn primary" onClick={importViaDialog}>
-                Choose GGUF files…
-              </button>
-              <label className="check">
-                <input type="checkbox" checked={moveOnImport} onChange={(e) => setMoveOnImport(e.target.checked)} />
-                Move instead of copy
-              </label>
-            </div>
-            <p className="hint">Tip: you can also drag &amp; drop GGUF files onto this window.</p>
-          </section>
-        )}
+        <div className="scroll">
+          <div className="column">
+            {state && modelCount === 0 && (
+              <section className="empty">
+                <h2>No models yet</h2>
+                <p>
+                  Import a <code>.gguf</code> file to get started. BlitzLM clone-copies it into{" "}
+                  <code>~/.blitzlm/models/</code> and downloads a llama.cpp runtime for it.
+                </p>
+                <button className="btn primary pill" onClick={importViaDialog}>
+                  Choose GGUF files…
+                </button>
+                <p className="hint">Tip: you can also drag &amp; drop GGUF files onto this window.</p>
+              </section>
+            )}
 
-        {state && state.models.length > 0 && (
-          <section className="card">
-            <div className="library-head">
-              <h2>Model library</h2>
-              <label className="check">
-                <input type="checkbox" checked={moveOnImport} onChange={(e) => setMoveOnImport(e.target.checked)} />
-                Move on import
-              </label>
-            </div>
-            <ul className="model-list">
-              {state.models.map((m) => (
-                <li
-                  key={m.id}
-                  className={m.id === selectedId ? "selected" : ""}
-                  onClick={() => setSelectedId(m.id)}
-                >
-                  <span className="mname">{m.name}</span>
-                  <span className="meta">
-                    {[m.arch, m.quant, fmtBytes(m.size)].filter(Boolean).join(" · ")}
-                  </span>
-                  <span className="spacer" />
-                  {m.has_mmproj && <span className="badge vision">Vision</span>}
-                  <span className={`badge ${m.needs_fork ? "fork" : ""}`}>
-                    {m.needs_fork ? "Fork runtime" : "Upstream runtime"}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
+            {state && modelCount > 0 && (
+              <>
+                <section className="library">
+                  <h2>Model library</h2>
+                  <ul className="model-list">
+                    {state.models.map((m) => (
+                      <li
+                        key={m.id}
+                        className={m.id === selectedId ? "selected" : ""}
+                        onClick={() => setSelectedId(m.id)}
+                      >
+                        <span className="cube-icon">{Icons.cube}</span>
+                        <span className="mtext">
+                          <span className="mname">{m.name}</span>
+                          <span className="meta">
+                            {[m.arch, fmtBytes(m.size)].filter(Boolean).join(" · ")}
+                          </span>
+                        </span>
+                        <span className="spacer-flex" />
+                        {m.has_mmproj && <span className="chip vision">Vision</span>}
+                        <span className="chip mono">{m.quant}</span>
+                        <span className={`chip ${m.needs_fork ? "fork" : ""}`}>
+                          {m.needs_fork ? "Fork" : "Upstream"}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
 
-        <section className="card settings">
-          <h2>Launch settings</h2>
-          <div className="grid">
-            <label>
-              Context (tokens)
-              <input type="number" min="512" step="512" value={ctx} onChange={(e) => setCtx(e.target.value)} />
-            </label>
-            <label>
-              GPU layers (ngl)
-              <input type="number" min="0" step="1" value={ngl} onChange={(e) => setNgl(e.target.value)} />
-            </label>
-            <label>
-              Port
-              <input type="number" min="1024" max="65535" value={port} onChange={(e) => setPort(e.target.value)} />
-            </label>
-            {selected?.is_bonsai && (
-              <label>
-                Reasoning effort
-                <select value={effort} onChange={(e) => setEffort(e.target.value)}>
-                  <option value="xhigh">xhigh</option>
-                  <option value="medium">medium</option>
-                  <option value="low">low</option>
-                </select>
-              </label>
+                <section className="composer">
+                  <div className="grid">
+                    <label>
+                      Context (tokens)
+                      <input type="number" min="512" step="512" value={ctx} onChange={(e) => setCtx(e.target.value)} />
+                    </label>
+                    <label>
+                      GPU layers (ngl)
+                      <input type="number" min="0" step="1" value={ngl} onChange={(e) => setNgl(e.target.value)} />
+                    </label>
+                    <label>
+                      Port
+                      <input type="number" min="1024" max="65535" value={port} onChange={(e) => setPort(e.target.value)} />
+                    </label>
+                    {selected?.is_bonsai && (
+                      <label>
+                        Reasoning effort
+                        <select value={effort} onChange={(e) => setEffort(e.target.value)}>
+                          <option value="xhigh">xhigh</option>
+                          <option value="medium">medium</option>
+                          <option value="low">low</option>
+                        </select>
+                      </label>
+                    )}
+                  </div>
+                  <div className="composer-actions">
+                    <button className="btn primary pill" disabled={busy || !selected || running} onClick={startSelected}>
+                      {Icons.play} Start selected model
+                    </button>
+                    <button className="btn ghost pill" disabled={busy || !running} onClick={stopServer}>
+                      {Icons.stop} Stop server
+                    </button>
+                    <span className="spacer-flex" />
+                    <button
+                      className="btn ghost icon-pill"
+                      disabled={busy || !running}
+                      title="Open chat window"
+                      onClick={() => invoke("open_chat", { port: Number(port) || 8080 }).catch((e) => setStatus({ text: `Could not open chat: ${e}`, kind: "err" }))}
+                    >
+                      {Icons.chat}
+                    </button>
+                  </div>
+                  {running && (
+                    <p className="hint">
+                      A llama.cpp server is already running — open the chat, or stop it to start a
+                      different model.
+                    </p>
+                  )}
+                </section>
+              </>
             )}
           </div>
-          <div className="row">
-            <button className="btn primary" disabled={busy || !selected || running} onClick={startSelected}>
-              Start selected model
-            </button>
-            <button className="btn ghost" disabled={busy || !running} onClick={stopServer}>
-              Stop server
-            </button>
-            <button
-              className="btn ghost"
-              disabled={busy || !running}
-              onClick={() => invoke("open_chat", { port: Number(port) || 8080 }).catch((e) => setStatus({ text: `Could not open chat: ${e}`, kind: "err" }))}
-            >
-              Open chat window
-            </button>
-          </div>
-          {running && (
-            <p className="hint">
-              A llama.cpp server is already running — open the chat window, or stop it to start a
-              different model.
-            </p>
-          )}
-        </section>
+        </div>
       </main>
     </div>
   );
