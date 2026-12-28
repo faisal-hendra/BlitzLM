@@ -1116,7 +1116,7 @@ fn open_chat(app: AppHandle, port: u16) -> Result<(), String> {
         .parse::<tauri::Url>()
         .map_err(|e| e.to_string())?;
     WebviewWindowBuilder::new(&app, "chat", WebviewUrl::External(url))
-        .title("BlitzLM Chat")
+        .title("llama.cpp")
         .inner_size(1150.0, 820.0)
         .build()
         .map_err(|e| e.to_string())?;
