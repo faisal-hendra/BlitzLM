@@ -860,6 +860,17 @@ fn ensure_runtime(
 // Server lifecycle
 // ---------------------------------------------------------------------------
 
+/// Whether this llama-server build accepts `--system-prompt` (probe via
+/// `--help`; builds without it exit 1 immediately on the unknown flag).
+fn supports_system_prompt(server_bin: &Path) -> bool {
+    let Ok(out) = Command::new(server_bin).arg("--help").output() else {
+        return false;
+    };
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    text.contains("--system-prompt")
+}
+
 fn healthy(port: u16) -> bool {
     let url = format!("http://127.0.0.1:{port}/health");
     http_agent(2)
@@ -966,7 +977,9 @@ fn start_server_blocking(
         args.push("--mmproj".into());
         args.push(mmproj.clone());
     }
-    if !system_prompt.is_empty() {
+    let prompt_supported = system_prompt.is_empty() || supports_system_prompt(&server_bin);
+    let prompt_dropped = !system_prompt.is_empty() && !prompt_supported;
+    if prompt_supported && !system_prompt.is_empty() {
         args.push("--system-prompt".into());
         args.push(system_prompt.clone());
     }
@@ -1033,7 +1046,14 @@ fn start_server_blocking(
                 "server-ready",
                 serde_json::json!({ "port": port, "model": model.id }),
             );
-            return Ok("started".to_string());
+            return Ok(
+                if prompt_dropped {
+                    "started-without-system-prompt"
+                } else {
+                    "started"
+                }
+                .to_string(),
+            );
         }
         {
             let mut guard = inner
