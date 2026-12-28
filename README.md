@@ -16,12 +16,14 @@ Status: **P1 implemented** (minimal Tauri app) — see [DESIGN.md](DESIGN.md).
 
 ## Build & run
 
-Requires Rust (cargo) and Node — the Tauri CLI is fetched via `npx`, no
-global install needed:
+Requires Rust (cargo) and Node. The launcher UI is React + Vite
+(`src/App.jsx`), themed with the same design tokens as the llama.cpp
+web UI it sits next to:
 
 ```sh
-npx @tauri-apps/cli@2 dev     # run in development mode
-npx @tauri-apps/cli@2 build   # release build -> src-tauri/target/release/bundle/
+npm install                   # once, local toolchain (vite + tauri cli)
+npm run tauri -- dev          # run in development mode
+npm run tauri -- build        # release build -> src-tauri/target/release/bundle/
 ```
 
 Install the macOS bundle with

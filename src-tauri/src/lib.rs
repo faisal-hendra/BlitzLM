@@ -810,12 +810,14 @@ fn healthy(port: u16) -> bool {
         .unwrap_or(false)
 }
 
-fn stop_child(inner: &SharedInner) {
+fn stop_child(inner: &SharedInner) -> bool {
     let child = inner.lock().ok().and_then(|mut g| g.child.take());
+    let had_child = child.is_some();
     if let Some(mut c) = child {
         let _ = c.kill();
         let _ = c.wait();
     }
+    had_child
 }
 
 fn sanitize_name(raw: &str) -> String {
@@ -1057,8 +1059,23 @@ async fn start_model(
 }
 
 #[tauri::command]
-fn stop_server(inner: State<'_, SharedInner>) {
-    stop_child(inner.inner());
+fn stop_server(inner: State<'_, SharedInner>) -> Result<(), String> {
+    let had_child = stop_child(inner.inner());
+    // If the running server was started elsewhere (not our child), stop
+    // the llama-server process listening for a model on Unix.
+    #[cfg(unix)]
+    if !had_child {
+        let port = inner.lock().map(|g| g.port).unwrap_or(8080);
+        if healthy(port) {
+            if let Ok(out) = Command::new("/usr/bin/pgrep").arg("-f").arg("llama-server --model").output() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                if let Some(pid) = text.lines().next().and_then(|l| l.trim().parse::<i32>().ok()) {
+                    let _ = Command::new("/bin/kill").arg(pid.to_string()).status();
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]

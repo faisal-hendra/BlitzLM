@@ -4,13 +4,12 @@
   "version": "0.1.0",
   "identifier": "com.blitzlm.app",
   "build": {
-    "frontendDist": "../src-ui",
+    "frontendDist": "../dist",
     "devUrl": "http://localhost:1420",
-    "beforeDevCommand": "python3 -m http.server 1420 --directory src-ui",
-    "beforeBuildCommand": ""
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build"
   },
   "app": {
-    "withGlobalTauri": true,
     "windows": [
       {
         "label": "main",
