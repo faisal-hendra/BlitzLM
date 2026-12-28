@@ -1,0 +1,15 @@
+# Built app bundles and Swift build products
+*.app/
+.build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+
+# Runtime / model data (lives in ~/.blitzlm at runtime, never in git)
+runtime/
+models/
+downloads/
+*.gguf
+*.log
+
+.DS_Store
