@@ -15,6 +15,9 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
 const USER_AGENT: &str = "BlitzLM/0.1";
+const LLAMACPP_REPO: &str = "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest";
+const PRISMML_REPO: &str =
+    "https://api.github.com/repos/PrismML-Eng/llama.cpp/releases?per_page=30";
 
 // ---------------------------------------------------------------------------
 // Types shared with the frontend
@@ -55,7 +58,6 @@ struct AppInfo {
     port: u16,
     last_model_id: Option<String>,
     last_runtime_name: Option<String>,
-    migrated: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -82,101 +84,12 @@ fn data_dir() -> Result<PathBuf, String> {
     Ok(home.join(".blitzlm"))
 }
 
-fn ensure_layout() -> Result<(PathBuf, bool), String> {
+fn ensure_layout() -> Result<PathBuf, String> {
     let root = data_dir()?;
     for sub in ["runtime", "models", "downloads", "logs"] {
         fs::create_dir_all(root.join(sub)).map_err(|e| format!("{e}"))?;
     }
-    let migrated = migrate_legacy(&root).unwrap_or(false);
-    Ok((root, migrated))
-}
-
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
-    fs::create_dir_all(dst).map_err(|e| e.to_string())?;
-    for entry in fs::read_dir(src).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let from = entry.path();
-        let to = dst.join(entry.file_name());
-        let ft = entry.file_type().map_err(|e| e.to_string())?;
-        if ft.is_symlink() {
-            #[cfg(unix)]
-            {
-                let target = fs::read_link(&from).map_err(|e| e.to_string())?;
-                let _ = fs::remove_file(&to);
-                std::os::unix::fs::symlink(&target, &to).map_err(|e| e.to_string())?;
-            }
-            #[cfg(not(unix))]
-            {
-                fs::copy(&from, &to).map_err(|e| e.to_string())?;
-            }
-        } else if ft.is_dir() {
-            copy_dir_recursive(&from, &to)?;
-        } else {
-            fs::copy(&from, &to).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(())
-}
-
-fn move_dir(src: &Path, dst: &Path) -> Result<(), String> {
-    if fs::rename(src, dst).is_ok() {
-        return Ok(());
-    }
-    copy_dir_recursive(src, dst)?;
-    fs::remove_dir_all(src).map_err(|e| e.to_string())
-}
-
-fn dir_has_gguf(dir: &Path) -> bool {
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        if let Ok(entries) = fs::read_dir(&d) {
-            for e in entries.flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    stack.push(p);
-                } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("gguf")) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-/// One-time migration from the pre-BlitzLM setup (the Bonsai demo repo in
-/// ~/lmstudio-bonsai-2-27b-main and ~/models). Idempotent: only runs when
-/// ~/.blitzlm has no runtime/models of its own yet.
-fn migrate_legacy(root: &Path) -> Result<bool, String> {
-    let home = dirs::home_dir().ok_or("could not determine home directory")?;
-    let mut migrated = false;
-
-    let local_runtime = root.join("runtime");
-    let has_runtime = !scan_runtimes(root).is_empty();
-    let legacy_runtime = home.join("lmstudio-bonsai-2-27b-main").join("runtime");
-    if !has_runtime && legacy_runtime.join(server_exe_name()).exists() {
-        let dst = local_runtime.join("fork-legacy");
-        fs::create_dir_all(&local_runtime).map_err(|e| e.to_string())?;
-        move_dir(&legacy_runtime, &dst)?;
-        migrated = true;
-    }
-
-    let models_root = root.join("models");
-    if !dir_has_gguf(&models_root) {
-        for candidate in [
-            home.join("models").join("Ternary-Bonsai-2-27B-gguf"),
-            home
-                .join(".lmstudio")
-                .join("models/prism-ml/Ternary-Bonsai-2-27B-gguf"),
-        ] {
-            if candidate.is_dir() && dir_has_gguf(&candidate) {
-                let dst = models_root.join(candidate.file_name().unwrap_or_default());
-                move_dir(&candidate, &dst)?;
-                migrated = true;
-                break;
-            }
-        }
-    }
-    Ok(migrated)
+    Ok(root)
 }
 
 fn read_config(root: &Path) -> serde_json::Value {
@@ -230,32 +143,19 @@ impl HeaderReader {
         let b = self.bytes(len)?;
         Ok(String::from_utf8_lossy(&b).into_owned())
     }
-    fn skip_or_capture(&mut self, ty: u32, key: Option<&str>, meta: &mut GgufMeta) -> Result<(), String> {
-        // key == Some("...") exactly when this value belongs to that key.
-        let capture_str = matches!(key, Some("general.architecture") | Some("general.name"));
-        let capture_uint = key.is_some_and(|k| k.ends_with(".context_length"));
+    fn skip(&mut self, n: u64) -> Result<(), String> {
+        let n = i64::try_from(n).map_err(|_| "gguf field too large".to_string())?;
+        self.inner.seek_relative(n).map_err(|e| e.to_string())
+    }
+    fn skip_value(&mut self, ty: u32) -> Result<(), String> {
         match ty {
-            0 | 1 | 7 => {
-                self.bytes(1)?;
-            }
-            2 | 3 => {
-                let _ = self.bytes(2)?;
-            }
-            4 | 5 | 6 => {
-                let b = self.bytes(4)?;
-                if capture_uint {
-                    meta.context = Some(u32::from_le_bytes(b.try_into().unwrap()) as u64);
-                }
-            }
+            0 | 1 | 7 => self.skip(1),
+            2 | 3 => self.skip(2),
+            4..=6 => self.skip(4),
+            10..=12 => self.skip(8),
             8 => {
-                let s = self.string()?;
-                if capture_str {
-                    match key {
-                        Some("general.architecture") => meta.arch = Some(s),
-                        Some("general.name") => meta.name = Some(s),
-                        _ => {}
-                    }
-                }
+                let len = self.u64v()?;
+                self.skip(len)
             }
             9 => {
                 let elem = self.u32v()?;
@@ -263,17 +163,20 @@ impl HeaderReader {
                 if len > 1_000_000 {
                     return Err("gguf array too large".into());
                 }
-                for _ in 0..len {
-                    self.skip_or_capture(elem, None, meta)?;
-                }
+                (0..len).try_for_each(|_| self.skip_value(elem))
             }
-            10 | 11 | 12 => {
-                let b = self.bytes(8)?;
-                if capture_uint {
-                    meta.context = Some(u64::from_le_bytes(b.try_into().unwrap()));
-                }
-            }
-            _ => return Err(format!("unknown gguf metadata type {ty}")),
+            _ => Err(format!("unknown gguf metadata type {ty}")),
+        }
+    }
+
+    fn read_value(&mut self, key: &str, ty: u32, meta: &mut GgufMeta) -> Result<(), String> {
+        let is_context = key.ends_with(".context_length");
+        match (key, ty) {
+            ("general.architecture", 8) => meta.arch = Some(self.string()?),
+            ("general.name", 8) => meta.name = Some(self.string()?),
+            (_, 4 | 5) if is_context => meta.context = Some(self.u32v()?.into()),
+            (_, 10 | 11) if is_context => meta.context = Some(self.u64v()?),
+            _ => return self.skip_value(ty),
         }
         Ok(())
     }
@@ -285,7 +188,9 @@ fn parse_gguf(path: &Path) -> GgufMeta {
         Ok(f) => f,
         Err(_) => return meta,
     };
-    let mut r = HeaderReader { inner: BufReader::new(file) };
+    let mut r = HeaderReader {
+        inner: BufReader::new(file),
+    };
     let _ = (|| -> Result<(), String> {
         if r.u32v()? != 0x4655_4747 {
             return Err("not a gguf file".into());
@@ -305,7 +210,7 @@ fn parse_gguf(path: &Path) -> GgufMeta {
             if key.to_lowercase().contains("hadamard") {
                 meta.hadamard = true;
             }
-            r.skip_or_capture(ty, Some(&key.clone()), &mut meta)?;
+            r.read_value(&key, ty, &mut meta)?;
         }
         for _ in 0..tensor_count {
             let _name = r.string()?;
@@ -361,7 +266,10 @@ fn collect_gguf(dir: &Path, out: &mut Vec<PathBuf>) {
         let p = entry.path();
         if p.is_dir() {
             collect_gguf(&p, out);
-        } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("gguf")) {
+        } else if p
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("gguf"))
+        {
             out.push(p);
         }
     }
@@ -398,16 +306,43 @@ fn scan_models(root: &Path) -> Vec<ModelInfo> {
                 .parent()
                 .map(|d| d.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            groups.entry((parent, split_base_key(&name))).or_default().push(p.clone());
+            groups
+                .entry((parent, split_base_key(&name)))
+                .or_default()
+                .push(p.clone());
         }
     }
-
+    fn pick_mmproj(model: &str, candidates: &[&PathBuf]) -> Option<PathBuf> {
+        let score = |p: &PathBuf| {
+            let key = split_base_key(&p.file_name().unwrap_or_default().to_string_lossy());
+            common_prefix_len(model, key.split("-mmproj").next().unwrap_or(&key))
+        };
+        candidates
+            .iter()
+            .rev() // so that ties go to the first file
+            .copied()
+            .filter(|p| score(p) > 0)
+            .max_by_key(|p| score(p))
+            .or_else(|| match candidates {
+                [only] => Some(*only),
+                _ => None,
+            })
+            .cloned()
+    }
     let mut models = Vec::new();
     for ((parent, base), mut files) in groups {
         files.sort();
         let main = files[0].clone();
-        let size: u64 = files.iter().filter_map(|f| fs::metadata(f).ok()).map(|m| m.len()).sum();
-        let file_name = main.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let size: u64 = files
+            .iter()
+            .filter_map(|f| fs::metadata(f).ok())
+            .map(|m| m.len())
+            .sum();
+        let file_name = main
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
         let parent_path = PathBuf::from(&parent);
 
         // Pair an mmproj from the same folder: prefer a name-prefix match,
@@ -416,19 +351,7 @@ fn scan_models(root: &Path) -> Vec<ModelInfo> {
             .iter()
             .filter(|m| m.parent() == Some(parent_path.as_path()))
             .collect();
-        let pick_mmproj = |key: &str| -> Option<PathBuf> {
-            let mut best: Option<(usize, PathBuf)> = None;
-            for cand in &same_dir_mmproj {
-                let stem = split_base_key(&cand.file_name().unwrap_or_default().to_string_lossy());
-                let cand_base = stem.split("-mmproj").next().unwrap_or(&stem).to_string();
-                let score = common_prefix_len(key, &cand_base);
-                if score > 0 && best.as_ref().is_none_or(|(s, _)| score > *s) {
-                    best = Some((score, (*cand).clone()));
-                }
-            }
-            best.map(|(_, p)| p)
-                .or_else(|| (same_dir_mmproj.len() == 1).then(|| same_dir_mmproj[0].clone()))
-        };
+        let mmproj = pick_mmproj(&base, &same_dir_mmproj);
 
         let meta = parse_gguf(&main);
         let lower = format!(
@@ -452,8 +375,8 @@ fn scan_models(root: &Path) -> Vec<ModelInfo> {
             arch: meta.arch.clone(),
             quant: quant_label(&file_name),
             context: meta.context,
-            has_mmproj: pick_mmproj(&base).is_some(),
-            mmproj_path: pick_mmproj(&base).map(|p| p.to_string_lossy().into_owned()),
+            has_mmproj: mmproj.is_some(),
+            mmproj_path: mmproj.map(|p| p.to_string_lossy().into_owned()),
             needs_fork: meta.tensor_types.contains(&142) || meta.tensor_types.contains(&143),
             is_bonsai: lower.contains("bonsai") || meta.hadamard,
             id,
@@ -500,7 +423,11 @@ fn scan_runtimes(root: &Path) -> Vec<RuntimeInfo> {
             if !server.exists() {
                 continue;
             }
-            let dirname = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let dirname = dir
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
             let channel = infer_channel(&dirname);
             let tag = dirname.clone();
             let mtime = fs::metadata(&dir)
@@ -536,7 +463,9 @@ fn infer_channel(dirname: &str) -> String {
 }
 
 fn find_runtime(root: &Path, channel: &str) -> Option<RuntimeInfo> {
-    scan_runtimes(root).into_iter().find(|r| r.channel == channel)
+    scan_runtimes(root)
+        .into_iter()
+        .find(|r| r.channel == channel)
 }
 
 fn find_runtime_by_name(root: &Path, name: &str) -> Option<RuntimeInfo> {
@@ -610,9 +539,7 @@ fn latest_release_asset(channel: &str) -> Result<(String, String), String> {
         None
     };
     if channel == "fork" {
-        let releases = fetch_json(
-            "https://api.github.com/repos/PrismML-Eng/llama.cpp/releases?per_page=30",
-        )?;
+        let releases = fetch_json(PRISMML_REPO)?;
         for rel in releases.as_array().cloned().unwrap_or_default() {
             if let Some(found) = find_in(&rel) {
                 return Ok(found);
@@ -620,8 +547,9 @@ fn latest_release_asset(channel: &str) -> Result<(String, String), String> {
         }
         Err("no recent PrismML fork release contains a build for this platform".into())
     } else {
-        let release = fetch_json("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest")?;
-        find_in(&release).ok_or_else(|| "latest upstream release has no build for this platform".to_string())
+        let release = fetch_json(LLAMACPP_REPO)?;
+        find_in(&release)
+            .ok_or_else(|| "latest upstream release has no build for this platform".to_string())
     }
 }
 
@@ -650,7 +578,9 @@ fn download_file(app: &AppHandle, url: &str, dest: &Path, channel: &str) -> Resu
     let mut buf = [0u8; 64 * 1024];
     let mut downloaded: u64 = 0;
     loop {
-        let n = reader.read(&mut buf).map_err(|e| format!("download interrupted: {e}"))?;
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("download interrupted: {e}"))?;
         if n == 0 {
             break;
         }
@@ -672,7 +602,8 @@ fn extract_tar_gz(archive: &Path, dest: &Path) -> Result<(), String> {
     let file = fs::File::open(archive).map_err(|e| e.to_string())?;
     let decoder = flate2::read::GzDecoder::new(file);
     let mut tar = tar::Archive::new(decoder);
-    tar.unpack(dest).map_err(|e| format!("failed to extract archive: {e}"))
+    tar.unpack(dest)
+        .map_err(|e| format!("failed to extract archive: {e}"))
 }
 
 fn extract_zip(archive: &Path, dest: &Path) -> Result<(), String> {
@@ -680,7 +611,9 @@ fn extract_zip(archive: &Path, dest: &Path) -> Result<(), String> {
     let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
-        let Some(rel) = entry.enclosed_name() else { continue };
+        let Some(rel) = entry.enclosed_name() else {
+            continue;
+        };
         let out = dest.join(rel);
         #[cfg(unix)]
         {
@@ -760,16 +693,24 @@ fn chmod_executable(_path: &Path) {}
 /// so dyld never fails with "Library not loaded".
 #[cfg(target_os = "macos")]
 fn synthesize_macos_lib_links(runtime_dir: &Path) {
-    let Ok(entries) = fs::read_dir(runtime_dir) else { return };
+    let Ok(entries) = fs::read_dir(runtime_dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let lib = entry.path();
         if !lib.is_file() || lib.extension().is_none_or(|x| x != "dylib") {
             continue;
         }
-        let Ok(out) = Command::new("/usr/bin/otool").arg("-D").arg(&lib).output() else { continue };
+        let Ok(out) = Command::new("/usr/bin/otool").arg("-D").arg(&lib).output() else {
+            continue;
+        };
         let text = String::from_utf8_lossy(&out.stdout);
-        let Some(id_name) = text.lines().last().map(|s| s.trim()) else { continue };
-        let Some(short) = id_name.strip_prefix("@rpath/") else { continue };
+        let Some(id_name) = text.lines().last().map(|s| s.trim()) else {
+            continue;
+        };
+        let Some(short) = id_name.strip_prefix("@rpath/") else {
+            continue;
+        };
         let link = runtime_dir.join(short);
         let fname = lib.file_name().unwrap_or_default();
         if link != lib && !link.exists() {
@@ -813,7 +754,9 @@ fn ensure_runtime(
     let dest = root
         .join("runtime")
         .join(format!("{channel}-{tag}-{}", arch_label()));
-    let stage = root.join("downloads").join(format!("extract-{channel}-{tag}"));
+    let stage = root
+        .join("downloads")
+        .join(format!("extract-{channel}-{tag}"));
     let _ = fs::remove_dir_all(&stage);
     fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
     if archive_name.ends_with(".zip") {
@@ -885,12 +828,14 @@ fn start_server_blocking(
     effort: String,
     runtime_name: Option<String>,
 ) -> Result<String, String> {
-    let (root, _) = ensure_layout()?;
+    let root = ensure_layout()?;
     let models = scan_models(&root);
     let model = models
         .iter()
         .find(|m| m.id == model_id)
-        .ok_or_else(|| "model not found (the library may have changed — refresh and retry)".to_string())?
+        .ok_or_else(|| {
+            "model not found (the library may have changed — refresh and retry)".to_string()
+        })?
         .clone();
 
     stop_child(&inner);
@@ -910,19 +855,29 @@ fn start_server_blocking(
     };
     let alias = sanitize_name(&model.name);
     let mut args: Vec<String> = vec![
-        "--model".into(), model.path.clone(),
-        "--alias".into(), alias,
-        "--host".into(), "127.0.0.1".into(),
-        "--port".into(), port.to_string(),
-        "-c".into(), ctx.to_string(),
-        "-ngl".into(), ngl.to_string(),
+        "--model".into(),
+        model.path.clone(),
+        "--alias".into(),
+        alias,
+        "--host".into(),
+        "127.0.0.1".into(),
+        "--port".into(),
+        port.to_string(),
+        "-c".into(),
+        ctx.to_string(),
+        "-ngl".into(),
+        ngl.to_string(),
     ];
     if model.is_bonsai {
         args.extend([
-            "-fa".into(), "on".into(),
-            "--temp".into(), "1.0".into(),
-            "--top-p".into(), "0.95".into(),
-            "--top-k".into(), "20".into(),
+            "-fa".into(),
+            "on".into(),
+            "--temp".into(),
+            "1.0".into(),
+            "--top-p".into(),
+            "0.95".into(),
+            "--top-k".into(),
+            "20".into(),
             "--jinja".into(),
             "--chat-template-kwargs".into(),
             format!("{{\"reasoning_effort\":\"{effort}\"}}"),
@@ -970,7 +925,9 @@ fn start_server_blocking(
     }
 
     let exited_early = {
-        let mut guard = inner.lock().map_err(|_| "internal state lock poisoned".to_string())?;
+        let mut guard = inner
+            .lock()
+            .map_err(|_| "internal state lock poisoned".to_string())?;
         guard.port = port;
         match child.try_wait() {
             Ok(Some(status)) => Some(status),
@@ -988,11 +945,16 @@ fn start_server_blocking(
 
     for _ in 0..240 {
         if healthy(port) {
-            let _ = app.emit("server-ready", serde_json::json!({ "port": port, "model": model.id }));
+            let _ = app.emit(
+                "server-ready",
+                serde_json::json!({ "port": port, "model": model.id }),
+            );
             return Ok("started".to_string());
         }
         {
-            let mut guard = inner.lock().map_err(|_| "internal state lock poisoned".to_string())?;
+            let mut guard = inner
+                .lock()
+                .map_err(|_| "internal state lock poisoned".to_string())?;
             if let Some(c) = guard.child.as_mut() {
                 if let Ok(Some(status)) = c.try_wait() {
                     guard.child = None;
@@ -1029,11 +991,14 @@ fn clone_copy(src: &Path, dst: &Path) -> Result<(), String> {
 }
 
 fn import_paths_blocking(paths: Vec<PathBuf>, mode: &str) -> Result<Vec<String>, String> {
-    let (root, _) = ensure_layout()?;
+    let root = ensure_layout()?;
     let models_root = root.join("models");
     let mut imported = Vec::new();
     for src in paths {
-        if !src.extension().is_some_and(|x| x.eq_ignore_ascii_case("gguf")) {
+        if !src
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("gguf"))
+        {
             continue;
         }
         let stem = src
@@ -1056,7 +1021,12 @@ fn import_paths_blocking(paths: Vec<PathBuf>, mode: &str) -> Result<Vec<String>,
         } else {
             clone_copy(&src, &dest)?;
         }
-        imported.push(dest.file_name().unwrap_or_default().to_string_lossy().into_owned());
+        imported.push(
+            dest.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+        );
     }
     Ok(imported)
 }
@@ -1066,7 +1036,7 @@ fn import_paths_blocking(paths: Vec<PathBuf>, mode: &str) -> Result<Vec<String>,
 // ---------------------------------------------------------------------------
 
 fn get_state_blocking(port: u16) -> Result<AppInfo, String> {
-    let (root, migrated) = ensure_layout()?;
+    let root = ensure_layout()?;
     let cfg = read_config(&root);
     Ok(AppInfo {
         data_dir: root.to_string_lossy().into_owned(),
@@ -1074,12 +1044,14 @@ fn get_state_blocking(port: u16) -> Result<AppInfo, String> {
         runtimes: scan_runtimes(&root),
         server_running: healthy(port),
         port,
-        last_model_id: cfg.get("last_model_id").and_then(|v| v.as_str()).map(str::to_string),
+        last_model_id: cfg
+            .get("last_model_id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
         last_runtime_name: cfg
             .get("runtime_name")
             .and_then(|v| v.as_str())
             .map(str::to_string),
-        migrated,
     })
 }
 
@@ -1119,9 +1091,17 @@ fn stop_server(inner: State<'_, SharedInner>) -> Result<(), String> {
     if !had_child {
         let port = inner.lock().map(|g| g.port).unwrap_or(8080);
         if healthy(port) {
-            if let Ok(out) = Command::new("/usr/bin/pgrep").arg("-f").arg("llama-server --model").output() {
+            if let Ok(out) = Command::new("/usr/bin/pgrep")
+                .arg("-f")
+                .arg("llama-server --model")
+                .output()
+            {
                 let text = String::from_utf8_lossy(&out.stdout);
-                if let Some(pid) = text.lines().next().and_then(|l| l.trim().parse::<i32>().ok()) {
+                if let Some(pid) = text
+                    .lines()
+                    .next()
+                    .and_then(|l| l.trim().parse::<i32>().ok())
+                {
                     let _ = Command::new("/bin/kill").arg(pid.to_string()).status();
                 }
             }
@@ -1188,7 +1168,7 @@ fn open_chat(app: AppHandle, port: u16) -> Result<(), String> {
 
 #[tauri::command]
 fn open_data_dir() -> Result<(), String> {
-    let (root, _) = ensure_layout()?;
+    let root = ensure_layout()?;
     let program = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(windows) {
@@ -1221,7 +1201,11 @@ fn mtime_nanos(path: &Path) -> u128 {
 fn library_signature(root: &Path) -> String {
     let mut parts: Vec<String> = Vec::new();
     for rt in scan_runtimes(root) {
-        parts.push(format!("R:{}:{}", rt.name, mtime_nanos(Path::new(&rt.path))));
+        parts.push(format!(
+            "R:{}:{}",
+            rt.name,
+            mtime_nanos(Path::new(&rt.path))
+        ));
     }
     let mut ggufs = Vec::new();
     collect_gguf(&root.join("models"), &mut ggufs);
@@ -1250,9 +1234,10 @@ pub fn run() {
     // SIGTERM/SIGINT: stop the child server instead of orphaning it
     // (the window-close handler only covers ⌘Q / closing the window).
     #[cfg(unix)]
-    if let Ok(mut signals) =
-        signal_hook::iterator::Signals::new([signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT])
-    {
+    if let Ok(mut signals) = signal_hook::iterator::Signals::new([
+        signal_hook::consts::SIGTERM,
+        signal_hook::consts::SIGINT,
+    ]) {
         let shared2 = shared.clone();
         std::thread::spawn(move || {
             for _ in &mut signals {
@@ -1280,7 +1265,9 @@ pub fn run() {
             // disappears, or is replaced.
             let watcher_handle = app.handle().clone();
             std::thread::spawn(move || {
-                let mut last = data_dir().map(|r| library_signature(&r)).unwrap_or_default();
+                let mut last = data_dir()
+                    .map(|r| library_signature(&r))
+                    .unwrap_or_default();
                 loop {
                     std::thread::sleep(Duration::from_secs(1));
                     let Ok(root) = data_dir() else { continue };
