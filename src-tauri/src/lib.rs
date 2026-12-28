@@ -117,6 +117,7 @@ struct GgufMeta {
     context: Option<u64>,
     hadamard: bool,
     tensor_types: BTreeSet<u32>,
+    chat_template: Option<String>,
 }
 
 struct HeaderReader {
@@ -176,6 +177,7 @@ impl HeaderReader {
         match (key, ty) {
             ("general.architecture", 8) => meta.arch = Some(self.string()?),
             ("general.name", 8) => meta.name = Some(self.string()?),
+            ("tokenizer.chat_template", 8) => meta.chat_template = Some(self.string()?),
             (_, 4 | 5) if is_context => meta.context = Some(self.u32v()?.into()),
             (_, 10 | 11) if is_context => meta.context = Some(self.u64v()?),
             _ => return self.skip_value(ty),
@@ -871,6 +873,38 @@ fn supports_system_prompt(server_bin: &Path) -> bool {
     text.contains("--system-prompt")
 }
 
+/// Wrap a model's Jinja chat template so a system message is prepended
+/// when the client didn't send one. Server-side injection that works
+/// for every client (WebUI and API alike) on builds lacking
+/// `--system-prompt`.
+fn wrap_chat_template(template: &str, prompt: &str) -> String {
+    let mut out = String::with_capacity(template.len() + 256);
+    out.push_str("{%- if not messages or messages[0].get(\"role\") != \"system\" -%}\n");
+    out.push_str("{%- set messages = [{\"role\": \"system\", \"content\": ");
+    out.push_str(&serde_json::to_string(prompt).unwrap_or_else(|_| "\"\"".to_string()));
+    out.push_str("}] + (messages or []) -%}\n{%- endif -%}\n");
+    out.push_str(template);
+    out
+}
+
+fn wrapped_template_path(root: &Path, model: &ModelInfo, prompt: &str) -> Result<String, String> {
+    let meta = parse_gguf(Path::new(&model.path));
+    let template = meta
+        .chat_template
+        .ok_or_else(|| "model GGUF has no chat template".to_string())?;
+    let wrapped = wrap_chat_template(&template, prompt);
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in wrapped.bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let dir = root.join("cache").join("chat-templates");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("{}-{:016x}.jinja", sanitize_name(&model.name), hash));
+    fs::write(&path, wrapped.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 fn healthy(port: u16) -> bool {
     let url = format!("http://127.0.0.1:{port}/health");
     http_agent(2)
@@ -977,11 +1011,26 @@ fn start_server_blocking(
         args.push("--mmproj".into());
         args.push(mmproj.clone());
     }
-    let prompt_supported = system_prompt.is_empty() || supports_system_prompt(&server_bin);
-    let prompt_dropped = !system_prompt.is_empty() && !prompt_supported;
-    if prompt_supported && !system_prompt.is_empty() {
-        args.push("--system-prompt".into());
-        args.push(system_prompt.clone());
+    let mut prompt_dropped = false;
+    if !system_prompt.is_empty() {
+        if supports_system_prompt(&server_bin) {
+            args.push("--system-prompt".into());
+            args.push(system_prompt.clone());
+        } else {
+            // Workaround for builds without --system-prompt: serve a
+            // wrapped copy of the model's own chat template that
+            // prepends our system message (see wrap_chat_template).
+            match wrapped_template_path(&root, &model, &system_prompt) {
+                Ok(path) => {
+                    if !model.is_bonsai {
+                        args.push("--jinja".into());
+                    }
+                    args.push("--chat-template-file".into());
+                    args.push(path);
+                }
+                Err(_) => prompt_dropped = true,
+            }
+        }
     }
 
     let log_path = root.join("logs").join("server.log");
@@ -1504,4 +1553,33 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running BlitzLM");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrap_prepends_guarded_system_message_and_keeps_template() {
+        let template = "{{- bos_token }}{% for m in messages %}{{ m.content }}{% endfor %}";
+        let wrapped = wrap_chat_template(template, "Always say \"BANANA\"\nsecond line");
+        assert!(wrapped.starts_with("{%- if not messages"));
+        assert!(wrapped.contains("messages[0].get(\"role\") != \"system\""));
+        // Prompt is JSON-escaped inside the Jinja string literal.
+        assert!(wrapped.contains("Always say \\\"BANANA\\\"\\nsecond line"));
+        assert!(wrapped.ends_with(template));
+    }
+
+    #[test]
+    fn parse_captures_chat_template() {
+        let path = Path::new(
+            "/Users/faisalhendra/.blitzlm/models/Llama-3.2-3B-Instruct-Q3_K_M/Llama-3.2-3B-Instruct-Q3_K_M.gguf",
+        );
+        if !path.exists() {
+            return; // fixture only present on the dev machine
+        }
+        let meta = parse_gguf(path);
+        let tpl = meta.chat_template.expect("chat template missing");
+        assert!(tpl.contains("bos_token"));
+    }
 }
