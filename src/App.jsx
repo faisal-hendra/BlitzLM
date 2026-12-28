@@ -157,7 +157,7 @@ export default function App() {
       });
       if (result === "started-without-system-prompt") {
         setStatus({
-          text: "This llama.cpp build doesn't support custom system prompts — the prompt was cleared",
+          text: "System prompt could not be applied (no chat template to wrap) — it was skipped",
           kind: "warn",
         });
       } else {

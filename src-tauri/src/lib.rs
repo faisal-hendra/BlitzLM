@@ -862,21 +862,13 @@ fn ensure_runtime(
 // Server lifecycle
 // ---------------------------------------------------------------------------
 
-/// Whether this llama-server build accepts `--system-prompt` (probe via
-/// `--help`; builds without it exit 1 immediately on the unknown flag).
-fn supports_system_prompt(server_bin: &Path) -> bool {
-    let Ok(out) = Command::new(server_bin).arg("--help").output() else {
-        return false;
-    };
-    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&out.stderr));
-    text.contains("--system-prompt")
-}
-
+/// System-prompt injection is done exclusively by wrapping the model's
+/// chat template (below) — never via a `--system-prompt` server flag,
+/// which current llama.cpp builds don't accept.
+///
 /// Wrap a model's Jinja chat template so a system message is prepended
 /// when the client didn't send one. Server-side injection that works
-/// for every client (WebUI and API alike) on builds lacking
-/// `--system-prompt`.
+/// for every client (WebUI and API alike).
 fn wrap_chat_template(template: &str, prompt: &str) -> String {
     let mut out = String::with_capacity(template.len() + 256);
     out.push_str("{%- if not messages or messages[0].get(\"role\") != \"system\" -%}\n");
@@ -1013,23 +1005,18 @@ fn start_server_blocking(
     }
     let mut prompt_dropped = false;
     if !system_prompt.is_empty() {
-        if supports_system_prompt(&server_bin) {
-            args.push("--system-prompt".into());
-            args.push(system_prompt.clone());
-        } else {
-            // Workaround for builds without --system-prompt: serve a
-            // wrapped copy of the model's own chat template that
-            // prepends our system message (see wrap_chat_template).
-            match wrapped_template_path(&root, &model, &system_prompt) {
-                Ok(path) => {
-                    if !model.is_bonsai {
-                        args.push("--jinja".into());
-                    }
-                    args.push("--chat-template-file".into());
-                    args.push(path);
+        // Template-wrap injection only (no --system-prompt flag):
+        // serve a wrapped copy of the model's own chat template that
+        // prepends our system message (see wrap_chat_template).
+        match wrapped_template_path(&root, &model, &system_prompt) {
+            Ok(path) => {
+                if !model.is_bonsai {
+                    args.push("--jinja".into());
                 }
-                Err(_) => prompt_dropped = true,
+                args.push("--chat-template-file".into());
+                args.push(path);
             }
+            Err(_) => prompt_dropped = true,
         }
     }
 
