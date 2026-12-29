@@ -9,9 +9,9 @@ pub fn build_tray_menu(
     model: Option<&str>,
 ) -> Result<Menu<Wry>, String> {
     let status_text = if running {
-        "Server: running"
+        "🟢 Server: running "
     } else {
-        "Server: stopped"
+        "🔴 Server: stopped"
     };
 
     let model_shortened = model.unwrap_or("-").splitn(2, "/").next().unwrap();
@@ -19,12 +19,12 @@ pub fn build_tray_menu(
         .find("-gguf")
         .unwrap_or(model_shortened.len())];
 
-    let model_text = format!("Model: {}", model_noextension);
+    let model_text = format!("️️{}", model_noextension);
     let separator = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
     let start_stop_text = if running {
-        "Stop Server"
+        "⏹️ Stop Server"
     } else {
-        "Start Server"
+        "▶️ Start Server"
     };
 
     let status = MenuItemBuilder::with_id(MenuId("status".to_string()), status_text)
@@ -38,7 +38,7 @@ pub fn build_tray_menu(
     let start_stop = MenuItemBuilder::with_id(MenuId("startstop".to_string()), start_stop_text)
         .build(app)
         .map_err(|e| e.to_string())?;
-    let chat = MenuItemBuilder::with_id(MenuId("chat".to_string()), "Open Chat")
+    let chat = MenuItemBuilder::with_id(MenuId("chat".to_string()), "💬 Open Chat")
         .build(app)
         .map_err(|e| e.to_string())?;
     let quit = MenuItemBuilder::with_id(MenuId("quit".to_string()), "Quit")
