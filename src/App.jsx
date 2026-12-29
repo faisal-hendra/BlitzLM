@@ -541,9 +541,11 @@ export default function App() {
                         value={effort}
                         onChange={(e) => setEffort(e.target.value)}
                       >
-                        <option value="xhigh">Extra high</option>
-                        <option value="medium">Medium</option>
+                        <option value="off">Off</option>
                         <option value="low">Low</option>
+                        <option value="medium">Medium</option>
+                        <option value="high">High</option>
+                        <option value="max">Max</option>
                       </select>
                     </label>
                   )}

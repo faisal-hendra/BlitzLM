@@ -118,9 +118,14 @@ pub fn start_server_blocking(
     let server_bin = runtime_dir.join(server_exe_name());
     chmod_executable(&server_bin);
 
-    let effort = match effort.as_str() {
-        "xhigh" | "low" => effort.as_str(),
-        _ => "medium",
+    // GUI effort labels (Off/Low/Medium/High/Max) mapped onto what the
+    // Bonsai template accepts (xhigh/medium/low, or enable_thinking=false
+    // for Off). Passing "high"/"max" through would make the template raise.
+    let template_kwargs = match effort.as_str() {
+        "off" => "{\"enable_thinking\":false}".to_string(),
+        "low" => "{\"reasoning_effort\":\"low\"}".to_string(),
+        "high" | "max" | "xhigh" => "{\"reasoning_effort\":\"xhigh\"}".to_string(),
+        _ => "{\"reasoning_effort\":\"medium\"}".to_string(),
     };
     let alias = sanitize_name(&model.name);
     let mut args: Vec<String> = vec![
@@ -149,7 +154,7 @@ pub fn start_server_blocking(
             "20".into(),
             "--jinja".into(),
             "--chat-template-kwargs".into(),
-            format!("{{\"reasoning_effort\":\"{effort}\"}}"),
+            template_kwargs,
         ]);
     }
     if let Some(mmproj) = &model.mmproj_path {
