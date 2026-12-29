@@ -67,6 +67,7 @@ pub struct Inner {
     pub child: Option<std::process::Child>,
     pub port: u16,
     pub downloading: bool,
+    pub effort: Option<String>,
     pub tray: Option<TrayIcon<Wry>>,
 }
 

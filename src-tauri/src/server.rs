@@ -15,38 +15,26 @@ use crate::types::{ModelInfo, SharedInner};
 /// chat template (below) — never via a `--system-prompt` server flag,
 /// which current llama.cpp builds don't accept.
 ///
-/// Wrap a model's Jinja chat template: optionally force a reasoning
-/// prelude (`effort_prelude`, a `{% set … %}` line that runs before the
-/// template body and therefore beats per-request GUI/kwargs values),
-/// and prepend a system message when the client didn't send one.
-/// Server-side injection that works for every client (WebUI and API).
-fn wrap_chat_template(template: &str, prompt: &str, effort_prelude: Option<&str>) -> String {
+/// Wrap a model's Jinja chat template so a system message is prepended
+/// when the client didn't send one. Server-side injection that works
+/// for every client (WebUI and API alike). Reasoning effort is *not*
+/// forced here: the chat GUI's per-request value stays authoritative.
+fn wrap_chat_template(template: &str, prompt: &str) -> String {
     let mut out = String::with_capacity(template.len() + 256);
-    if let Some(prelude) = effort_prelude {
-        out.push_str(prelude);
-        out.push('\n');
-    }
-    if !prompt.is_empty() {
-        out.push_str("{%- if not messages or messages[0].get(\"role\") != \"system\" -%}\n");
-        out.push_str("{%- set messages = [{\"role\": \"system\", \"content\": ");
-        out.push_str(&serde_json::to_string(prompt).unwrap_or_else(|_| "\"\"".to_string()));
-        out.push_str("}] + (messages or []) -%}\n{%- endif -%}\n");
-    }
+    out.push_str("{%- if not messages or messages[0].get(\"role\") != \"system\" -%}\n");
+    out.push_str("{%- set messages = [{\"role\": \"system\", \"content\": ");
+    out.push_str(&serde_json::to_string(prompt).unwrap_or_else(|_| "\"\"".to_string()));
+    out.push_str("}] + (messages or []) -%}\n{%- endif -%}\n");
     out.push_str(template);
     out
 }
 
-fn wrapped_template_path(
-    root: &Path,
-    model: &ModelInfo,
-    prompt: &str,
-    effort_prelude: Option<&str>,
-) -> Result<String, String> {
+fn wrapped_template_path(root: &Path, model: &ModelInfo, prompt: &str) -> Result<String, String> {
     let meta = parse_gguf(Path::new(&model.path));
     let template = meta
         .chat_template
         .ok_or_else(|| "model GGUF has no chat template".to_string())?;
-    let wrapped = wrap_chat_template(&template, prompt, effort_prelude);
+    let wrapped = wrap_chat_template(&template, prompt);
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for b in wrapped.bytes() {
         hash ^= u64::from(b);
@@ -122,7 +110,13 @@ pub fn start_server_blocking(
 
     stop_child(&inner);
     if healthy(port) {
-        inner.lock().map(|mut g| g.port = port).ok();
+        inner
+            .lock()
+            .map(|mut g| {
+                g.port = port;
+                g.effort = Some(effort.clone());
+            })
+            .ok();
         return Ok("attached".to_string());
     }
 
@@ -134,24 +128,14 @@ pub fn start_server_blocking(
     // GUI effort labels (Off/Low/Medium/High/Max) mapped onto what the
     // Bonsai template accepts (xhigh/medium/low, or enable_thinking=false
     // for Off). Passing "high"/"max" through would make the template raise.
-    // Primary mechanism is the wrapped-template prelude below, which
-    // beats the chat GUI's per-request reasoning_effort; kwargs are only
-    // a fallback when the model has no chat template to wrap.
+    // These kwargs are only the server *default*: the chat GUI sends its
+    // own per-request reasoning_effort (seeded from the launcher choice
+    // by open_chat) and stays authoritative in GUI sessions.
     let template_kwargs = match effort.as_str() {
         "off" => "{\"enable_thinking\":false}".to_string(),
         "low" => "{\"reasoning_effort\":\"low\"}".to_string(),
         "high" | "max" | "xhigh" => "{\"reasoning_effort\":\"xhigh\"}".to_string(),
         _ => "{\"reasoning_effort\":\"medium\"}".to_string(),
-    };
-    let effort_prelude: Option<&str> = if model.is_bonsai {
-        Some(match effort.as_str() {
-            "off" => "{%- set enable_thinking = false -%}",
-            "low" => "{%- set reasoning_effort = \"low\" -%}",
-            "high" | "max" | "xhigh" => "{%- set reasoning_effort = \"xhigh\" -%}",
-            _ => "{%- set reasoning_effort = \"medium\" -%}",
-        })
-    } else {
-        None
     };
     let alias = sanitize_name(&model.name);
     let mut args: Vec<String> = vec![
@@ -179,8 +163,8 @@ pub fn start_server_blocking(
             "--top-k".into(),
             "20".into(),
             "--jinja".into(),
-            // reasoning effort is forced via the wrapped template below;
-            // --chat-template-kwargs is only the no-template fallback.
+            "--chat-template-kwargs".into(),
+            template_kwargs,
         ]);
     }
     if let Some(mmproj) = &model.mmproj_path {
@@ -188,14 +172,11 @@ pub fn start_server_blocking(
         args.push(mmproj.clone());
     }
     let mut prompt_dropped = false;
-    if !system_prompt.is_empty() || effort_prelude.is_some() {
+    if !system_prompt.is_empty() {
         // Template-wrap injection only (no --system-prompt flag):
         // serve a wrapped copy of the model's own chat template that
-        // forces our reasoning effort and prepends our system message
-        // (see wrap_chat_template). This beats the chat GUI's own
-        // per-request reasoning_effort, which a plain server-side
-        // --chat-template-kwargs default cannot.
-        match wrapped_template_path(&root, &model, &system_prompt, effort_prelude) {
+        // prepends our system message (see wrap_chat_template).
+        match wrapped_template_path(&root, &model, &system_prompt) {
             Ok(path) => {
                 if !model.is_bonsai {
                     args.push("--jinja".into());
@@ -203,13 +184,7 @@ pub fn start_server_blocking(
                 args.push("--chat-template-file".into());
                 args.push(path);
             }
-            Err(_) => {
-                prompt_dropped = !system_prompt.is_empty();
-                if model.is_bonsai {
-                    args.push("--chat-template-kwargs".into());
-                    args.push(template_kwargs);
-                }
-            }
+            Err(_) => prompt_dropped = true,
         }
     }
 
@@ -255,6 +230,7 @@ pub fn start_server_blocking(
             .lock()
             .map_err(|_| "internal state lock poisoned".to_string())?;
         guard.port = port;
+        guard.effort = Some(effort.clone());
         match child.try_wait() {
             Ok(Some(status)) => Some(status),
             _ => {
@@ -307,24 +283,11 @@ mod tests {
     #[test]
     fn wrap_prepends_guarded_system_message_and_keeps_template() {
         let template = "{{- bos_token }}{% for m in messages %}{{ m.content }}{% endfor %}";
-        let wrapped = wrap_chat_template(template, "Always say \"BANANA\"\nsecond line", None);
+        let wrapped = wrap_chat_template(template, "Always say \"BANANA\"\nsecond line");
         assert!(wrapped.starts_with("{%- if not messages"));
         assert!(wrapped.contains("messages[0].get(\"role\") != \"system\""));
         // Prompt is JSON-escaped inside the Jinja string literal.
         assert!(wrapped.contains("Always say \\\"BANANA\\\"\\nsecond line"));
-        assert!(wrapped.ends_with(template));
-    }
-
-    #[test]
-    fn wrap_forces_effort_before_template_without_prompt() {
-        let template = "{{- bos_token }}body";
-        let wrapped = wrap_chat_template(
-            template,
-            "",
-            Some("{%- set enable_thinking = false -%}"),
-        );
-        assert!(wrapped.starts_with("{%- set enable_thinking = false -%}"));
-        assert!(!wrapped.contains("set messages"));
         assert!(wrapped.ends_with(template));
     }
 }

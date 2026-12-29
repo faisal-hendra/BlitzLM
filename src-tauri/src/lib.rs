@@ -25,8 +25,8 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{Emitter, Manager};
 
 use commands::{
-    delete_model, get_state, import_paths, open_chat, open_data_dir, pick_and_import,
-    start_from_tray, start_model, stop_inner, stop_server,
+    delete_model, get_state, import_paths, open_chat, open_chat_window, open_data_dir,
+    pick_and_import, start_from_tray, start_model, stop_inner, stop_server,
 };
 use paths::{data_dir, ensure_layout, read_config};
 use runtimes::{ensure_runtime, prepare_runtime_dir, scan_runtimes};
@@ -42,6 +42,7 @@ pub fn run() {
         child: None,
         port: 8080,
         downloading: false,
+        effort: None,
         tray: None,
     }));
     // SIGTERM/SIGINT: stop the child server instead of orphaning it
@@ -171,7 +172,11 @@ pub fn run() {
                                 .ok()
                                 .and_then(|r| read_config(&r).get("port").and_then(|v| v.as_u64()))
                                 .unwrap_or(8080) as u16;
-                            let _ = open_chat(app, port);
+                            if let Some(inner_arc) =
+                                app.try_state::<SharedInner>().map(|s| s.inner().clone())
+                            {
+                                let _ = open_chat_window(&app, &inner_arc, port);
+                            }
                         }
                         "startstop" => {
                             let app_owned = app.clone();

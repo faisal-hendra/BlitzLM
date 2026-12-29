@@ -245,19 +245,76 @@ pub async fn pick_and_import(app: AppHandle, mode: String) -> Result<Vec<String>
         .map_err(|e| e.to_string())?
 }
 
+fn normalize_gui_effort(raw: &str) -> Option<&'static str> {
+    match raw {
+        "off" => Some("off"),
+        "low" | "minimal" => Some("low"),
+        "medium" => Some("medium"),
+        "high" => Some("high"),
+        "max" | "xhigh" => Some("max"),
+        _ => None,
+    }
+}
+
+/// The launcher's chosen effort for seeding the chat GUI: this
+/// session's start choice first, then the saved config, else "medium".
+fn gui_effort_choice(inner: &SharedInner) -> String {
+    if let Ok(g) = inner.lock() {
+        if let Some(e) = &g.effort {
+            if let Some(v) = normalize_gui_effort(e) {
+                return v.to_string();
+            }
+        }
+    }
+    if let Ok(root) = ensure_layout() {
+        let cfg = read_config(&root);
+        if let Some(e) = cfg.get("effort").and_then(|v| v.as_str()) {
+            if let Some(v) = normalize_gui_effort(e) {
+                return v.to_string();
+            }
+        }
+    }
+    "medium".to_string()
+}
+
+/// Seed the llama.cpp WebUI's persisted default effort
+/// (`localStorage["LlamaUi.reasoningEffortDefault"]`, read at store
+/// init for new conversations) from the launcher choice, reloading
+/// once if it changed. Per-conversation GUI picks still win inside
+/// existing chats. No-op when the key already matches (no reload loop).
+fn seed_gui_effort(win: &tauri::WebviewWindow, effort: &str) {
+    let js = format!(
+        "try{{var k='LlamaUi.reasoningEffortDefault';\
+         if(localStorage.getItem(k)!=='{effort}')\
+         {{localStorage.setItem(k,'{effort}');location.reload();}}}}catch(e){{}}"
+    );
+    let _ = win.eval(&js);
+}
+
 #[tauri::command]
-pub fn open_chat(app: AppHandle, port: u16) -> Result<(), String> {
+pub fn open_chat(app: AppHandle, inner: State<'_, SharedInner>, port: u16) -> Result<(), String> {
+    open_chat_window(&app, inner.inner(), port)
+}
+
+pub fn open_chat_window(app: &AppHandle, inner: &SharedInner, port: u16) -> Result<(), String> {
+    let effort = gui_effort_choice(inner);
     if let Some(win) = app.get_webview_window("chat") {
         let _ = win.show();
         let _ = win.set_focus();
+        seed_gui_effort(&win, &effort);
         return Ok(());
     }
     let url = format!("http://127.0.0.1:{port}/")
         .parse::<tauri::Url>()
         .map_err(|e| e.to_string())?;
-    WebviewWindowBuilder::new(&app, "chat", WebviewUrl::External(url))
+    WebviewWindowBuilder::new(app, "chat", WebviewUrl::External(url))
         .title("llama.cpp")
         .inner_size(1150.0, 820.0)
+        .on_page_load(move |window, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                seed_gui_effort(&window, &effort);
+            }
+        })
         .build()
         .map_err(|e| e.to_string())?;
     Ok(())
