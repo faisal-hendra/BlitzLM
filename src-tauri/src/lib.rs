@@ -25,8 +25,8 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{Emitter, Manager};
 
 use commands::{
-    get_state, import_paths, open_chat, open_data_dir, pick_and_import, start_from_tray,
-    start_model, stop_inner, stop_server,
+    delete_model, get_state, import_paths, open_chat, open_data_dir, pick_and_import,
+    start_from_tray, start_model, stop_inner, stop_server,
 };
 use paths::{data_dir, ensure_layout, read_config};
 use runtimes::{ensure_runtime, prepare_runtime_dir, scan_runtimes};
@@ -146,7 +146,7 @@ pub fn run() {
             });
             // Menubar tray: icon + status/start-stop/open-chat/quit menu.
             let app_handle = app.handle().clone();
-            let icon_bytes = include_bytes!("../icons/32x32.png");
+            let icon_bytes = include_bytes!("../icons/tray-icon@18ppi.png");
             let icon = Image::from_bytes(icon_bytes).map_err(|e| e.to_string())?;
             let root = ensure_layout()?;
             let cfg = read_config(&root);
@@ -242,6 +242,7 @@ pub fn run() {
             get_state,
             start_model,
             stop_server,
+            delete_model,
             import_paths,
             pick_and_import,
             open_chat,
