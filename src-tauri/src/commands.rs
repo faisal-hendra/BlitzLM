@@ -1,7 +1,8 @@
+use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
 use crate::import::import_paths_blocking;
@@ -143,6 +144,69 @@ pub fn start_from_tray(app: &AppHandle, inner: &SharedInner) -> Result<String, S
     )?;
     Ok(model_id)
 }
+/// Delete a model from the library. Removes the main GGUF file, any split
+/// parts, and the associated mmproj (if one was detected). Emits
+/// `library-changed` so the frontend refreshes its model list.
+///
+/// Refuses to delete a model that is currently being served by llama-server.
+#[tauri::command]
+pub async fn delete_model(
+    app: AppHandle,
+    inner: State<'_, SharedInner>,
+    model_id: String,
+) -> Result<(), String> {
+    let root = ensure_layout()?;
+    let models_root = root.join("models");
+
+    let port = inner.lock().map(|g| g.port).unwrap_or(8080);
+    let model_id_check = model_id.clone();
+    let root_for_check = root.clone();
+
+    // Simple if/else: block deletion if this model is the one currently running.
+    let is_currently_running = tauri::async_runtime::spawn_blocking(move || {
+        let cfg = read_config(&root_for_check);
+        let last_model_id = cfg
+            .get("last_model_id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let healthy = healthy(port);
+        healthy && last_model_id.as_deref() == Some(&model_id_check)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if is_currently_running {
+        return Err(format!(
+            "cannot delete '{model_id}' — it is currently running. Stop the server first."
+        ));
+    }
+
+    let root_scan = root.clone();
+    let model_id_for_scan = model_id.clone();
+    let files = tauri::async_runtime::spawn_blocking(move || {
+        crate::models::model_files(&root_scan, &model_id_for_scan)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let Some(files) = files else {
+        return Err(format!("model '{model_id}' not found in library"));
+    };
+
+    for f in &files {
+        if !f.starts_with(&models_root) {
+            return Err(format!(
+                "refusing to delete file outside models dir: {}",
+                f.display()
+            ));
+        }
+        fs::remove_file(f).map_err(|e| format!("failed to delete {}: {}", f.display(), e))?;
+    }
+
+    let _ = app.emit("library-changed", ());
+    Ok(())
+}
+
 #[tauri::command]
 pub fn import_paths(paths: Vec<String>, mode: String) -> Result<Vec<String>, String> {
     let bufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();

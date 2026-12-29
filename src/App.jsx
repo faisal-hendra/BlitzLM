@@ -2,12 +2,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import ConfirmDelete from "./components/ConfirmDelete";
 import { ICONS } from "./components/Icons";
 import "./styles.css";
 
 export default function App() {
   const [state, setState] = useState(null);
   const [selectedId, setSelectedId] = useState(null);
+  const [openMenuId, setOpenMenuId] = useState(null);
+  const [confirmDelete, setConfirmDelete] = useState(null);
   const [status, setStatus] = useState({ text: "Starting…", kind: "idle" });
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(null);
@@ -156,6 +159,15 @@ export default function App() {
     }
   }, [busy, refresh]);
 
+  useEffect(() => {
+    const onClick = (e) => {
+      if (openMenuId && !e.target.closest("[data-model-row]")) {
+        setOpenMenuId(null);
+      }
+    };
+    document.addEventListener("mousedown", onClick);
+    return () => document.removeEventListener("mousedown", onClick);
+  }, [openMenuId]);
 
   useEffect(() => {
     let unlisten;
@@ -206,6 +218,26 @@ export default function App() {
       setStatus({ text: "Server stopped", kind: "idle" });
     } catch (e) {
       setStatus({ text: `Stop failed: ${e}`, kind: "err" });
+    } finally {
+      setBusy(false);
+      await refresh().catch(() => {});
+    }
+  }
+
+  async function deleteModel(modelId) {
+    const model = models.find((m) => m.id === modelId);
+    if (model) setConfirmDelete({ id: model.id, name: model.name });
+  }
+
+  async function handleDeleteConfirmed(modelId) {
+    setBusy(true);
+    setConfirmDelete(null);
+    try {
+      await invoke("delete_model", { modelId });
+      setStatus({ text: "Model deleted", kind: "ok" });
+      if (selectedId === modelId) setSelectedId(null);
+    } catch (e) {
+      setStatus({ text: `Delete failed: ${e}`, kind: "err" });
     } finally {
       setBusy(false);
       await refresh().catch(() => {});
@@ -342,6 +374,7 @@ export default function App() {
                   {models.map((m) => (
                     <li
                       key={m.id}
+                      data-model-row
                       className="relative flex items-center gap-1"
                     >
                       <div
@@ -355,11 +388,13 @@ export default function App() {
                         aria-pressed={m.id === selectedId}
                         onClick={() => {
                           setSelectedId(m.id);
+                          setOpenMenuId(null);
                         }}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" || e.key === " ") {
                             e.preventDefault();
                             setSelectedId(m.id);
+                            setOpenMenuId(null);
                           }
                         }}
                       >
@@ -386,7 +421,43 @@ export default function App() {
                         >
                           {ICONS.check}
                         </span>
+                        <button
+                          type="button"
+                          className={`ml-auto grid size-7 flex-none cursor-pointer place-items-center rounded-lg border border-border font-medium transition-[background-color,opacity] duration-120 ease-[ease] hover:bg-accent hover:text-foreground [&_svg]:size-3.5 ${
+                            openMenuId === m.id ? "bg-accent" : "bg-secondary"
+                          } text-muted-foreground`}
+                          title="More options"
+                          aria-haspopup="menu"
+                          aria-expanded={openMenuId === m.id}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOpenMenuId(openMenuId === m.id ? null : m.id);
+                          }}
+                        >
+                          {ICONS.kebab}
+                        </button>
                       </div>
+                      {openMenuId === m.id && (
+                        <div className="absolute top-[calc(100%+6px)] right-4 z-50 min-w-[150px] rounded-[10px] border border-border bg-card py-1">
+                          <button
+                            type="button"
+                            className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-[13px] font-medium enabled:hover:rounded-lg enabled:hover:bg-accent disabled:cursor-default disabled:text-muted-foreground disabled:opacity-45 [&_svg]:size-3.5"
+                            disabled={running || busy}
+                            title={
+                              running || busy
+                                ? "Stop the server before deleting"
+                                : undefined
+                            }
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenMenuId(null);
+                              deleteModel(m.id);
+                            }}
+                          >
+                            {ICONS.trash} Delete model
+                          </button>
+                        </div>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -542,6 +613,13 @@ export default function App() {
         )}
       </main>
 
+      {confirmDelete && (
+        <ConfirmDelete
+          model={{ id: confirmDelete.id, name: confirmDelete.name }}
+          onConfirm={() => handleDeleteConfirmed(confirmDelete.id)}
+          onCancel={() => setConfirmDelete(null)}
+        />
+      )}
     </div>
   );
 }

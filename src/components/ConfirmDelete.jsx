@@ -2,7 +2,6 @@
 // live there). Invoking delete_model here too would delete on the first
 // call and fail "not found" on App's second call.
 export default function ConfirmDelete({ model, onConfirm, onCancel }) {
-
   return (
     <div
       className="fixed inset-0 z-100 grid place-items-center p-4 backdrop-blur-[4px]"
