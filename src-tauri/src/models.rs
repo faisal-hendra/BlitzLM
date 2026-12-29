@@ -158,3 +158,86 @@ pub fn scan_models(root: &Path) -> Vec<crate::types::ModelInfo> {
     models.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     models
 }
+
+/// Return every file belonging to the model with `model_id`:
+/// the main GGUF + any split parts + the matching mmproj, if present.
+pub fn model_files(root: &Path, model_id: &str) -> Option<Vec<PathBuf>> {
+    let models_root = root.join("models");
+    let mut all = Vec::new();
+    collect_gguf(&models_root, &mut all);
+
+    let mut groups: BTreeMap<(String, String), Vec<PathBuf>> = BTreeMap::new();
+    let mut mmprojs: Vec<PathBuf> = Vec::new();
+    for p in &all {
+        let name = p.file_name().unwrap_or_default().to_string_lossy();
+        if is_mmproj(&name) {
+            mmprojs.push(p.clone());
+        } else if !is_draft(&name) {
+            let parent = p
+                .parent()
+                .map(|d| d.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            groups
+                .entry((parent, split_base_key(&name)))
+                .or_default()
+                .push(p.clone());
+        }
+    }
+
+    for ((parent, base), mut files) in groups {
+        files.sort();
+        let main = files[0].clone();
+        let id = main
+            .strip_prefix(&models_root)
+            .unwrap_or(&main)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if id == model_id {
+            let mut out = files;
+            let parent_path = PathBuf::from(&parent);
+            let same_dir_mmproj: Vec<&PathBuf> = mmprojs
+                .iter()
+                .filter(|m| m.parent() == Some(parent_path.as_path()))
+                .collect();
+            if let Some(mmproj) = pick_mmproj(&base, &same_dir_mmproj) {
+                out.push(mmproj);
+            }
+            return Some(out);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_files_finds_main_and_mmproj_by_scan_id() {
+        let root = std::env::temp_dir().join(format!(
+            "blitzlm-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let dir = root.join("models/Ternary-Bonsai-2-9B-Q2_0-4");
+        fs::create_dir_all(&dir).unwrap();
+        let main = dir.join("Ternary-Bonsai-2-9B-Q2_0.gguf");
+        let mmproj = dir.join("Ternary-Bonsai-2-9B-mmproj-Q8_0.gguf");
+        fs::write(&main, b"GGUF").unwrap();
+        fs::write(&mmproj, b"GGUF").unwrap();
+
+        // The id scan_models produces for this layout:
+        let scanned = scan_models(&root);
+        assert_eq!(scanned.len(), 1);
+        assert_eq!(scanned[0].id, "Ternary-Bonsai-2-9B-Q2_0-4/Ternary-Bonsai-2-9B-Q2_0.gguf");
+
+        let files = model_files(&root, &scanned[0].id).expect("model_files must find the scan id");
+        assert!(files.contains(&main), "main gguf missing: {files:?}");
+        assert!(files.contains(&mmproj), "mmproj missing: {files:?}");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}
