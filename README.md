@@ -1,14 +1,33 @@
 # BlitzLM
 
-Local LLMs without the terminal gymnastics.
+Local LLMs without the terminal.
 
 BlitzLM is a small desktop app that looks after your llama.cpp runtimes and
 GGUF models, starts the right server for the model you pick, and opens the
 llama.cpp chat UI in a normal window. No browser tabs, no Terminal window
-left open, no shell scripts to babysit — just click the app.
+left open, no shell scripts, just click the app.
 
-It doesn't care which model you run. Bonsai happened to be the first one,
-but anything that loads in llama.cpp loads here.
+It doesn't care which model you run. Anything that loads in llama.cpp loads here.
+With special support for Bonsai models, since it was painful to run at first for me.
+That's why I created this app in the first place, initially as a personal tool.
+
+## Why this exists
+
+Honestly? This is my attempt to hop on the vibe-coding trend and scratch a
+real itch. I kept switching between local LLM apps across platforms, and
+underneath it all they're basically just wrappers around llama.cpp — except
+each one bundles its own locked-in llama.cpp build, so when a model needs a
+newer build, a fork build (hello, Bonsai), or just a different build, you're
+stuck waiting on the wrapper vendor or digging inside their app bundle.
+
+BlitzLM flips that around: llama.cpp builds are plain folders you bring
+your own, swap whenever, and pick per model. The app stays deliberately thin
+because llama.cpp already does the hard part.
+
+It was vibe-coded with [OpenCode](https://opencode.ai) — shout out — but
+every feature here has been evaluated the old-fashioned way: by a human
+actually using it, daily, for real work, and fixing whatever broke along
+the way.
 
 ## What it does
 
@@ -16,7 +35,7 @@ but anything that loads in llama.cpp loads here.
   library — including files you drop in while the app is open (it watches
   the folder). Split GGUFs count as one model, and an `mmproj` file sitting
   next to a model is paired with it automatically for vision.
-- **Imports without wasting disk.** Hit *Import GGUF…* or drag files onto
+- **Imports without wasting disk.** Hit _Import GGUF…_ or drag files onto
   the window. On APFS the copy is a clone (instant, ~zero extra space);
   elsewhere it's a regular copy.
 - **Picks the right runtime.** A model can need stock upstream llama.cpp
@@ -26,12 +45,12 @@ but anything that loads in llama.cpp loads here.
 - **Downloads a runtime if you don't have one.** Empty runtime folder at
   launch? It quietly fetches the latest build in the background. Manually
   dropped-in runtimes work too: on macOS they're de-quarantined, `chmod
-  +x`'d and link-repaired the moment they're detected, so Gatekeeper
++x`'d and link-repaired the moment they're detected, so Gatekeeper
   doesn't get in your way.
 - **Starts the server, opens the chat.** Tune context, GPU layers, port and
   an optional system prompt first if you like. The system prompt is
   injected by wrapping the model's own chat template, so it applies in the
-  chat window *and* to API clients. Quitting BlitzLM stops a server it
+  chat window _and_ to API clients. Quitting BlitzLM stops a server it
   started; if one is already running, BlitzLM just attaches to it.
 - **Lives in your menu bar too.** The tray icon shows what's running and
   can start your last model, stop the server, open the chat, or quit.
@@ -81,14 +100,10 @@ but haven't had the same workout yet.)
 
 ## Under the hood
 
-Not much, on purpose. The Rust backend is a handful of small modules —
-`models` (scanning + GGUF parsing), `runtimes` (discovery, downloads,
-dequarantine), `server` (spawn/health/stop), `watcher` (instant library
-updates), `tray`, `import`, `commands` — and the React side is a single
-launcher screen. llama.cpp does all the actual inference; BlitzLM just
+Not much, on purpose. The React side is a single launcher screen.
+llama.cpp does all the actual inference; BlitzLM just
 keeps it organised and out of your way. Design notes and history live in
 [DESIGN.md](DESIGN.md).
 
 And the name: it was "EasyLM" until a quick availability check found that
-name very taken (a popular JAX training framework, a GitHub org, several
-domains). BlitzLM was free — GitHub username, domains, the lot.
+name very taken. BlitzLM was free.
