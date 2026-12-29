@@ -1,9 +1,13 @@
+@import "tailwindcss";
+
 /* Theme tokens sampled from the llama.cpp web UI bundle served by
    llama-server (tools/ui, shadcn-style oklch neutrals). Layout shapes
    and proportions mirror that GUI: floating rounded sidebar panel,
    plain main canvas, centered content column, pill tabs/chips/buttons,
    and a large-radius composer-style panel for launch settings. */
 :root {
+    color-scheme: light dark;
+
     --background: oklch(100% 0 0);
     --foreground: oklch(14.5% 0 0);
     --card: oklch(100% 0 0);
@@ -22,12 +26,13 @@
     --ok: oklch(72.3% 0.219 149.579);
     --warn: oklch(82.8% 0.189 84.429);
     --err: oklch(63.7% 0.237 25.331);
-    --font-sans:
-        ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji",
-        "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
-    --font-mono:
-        ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
-        "Liberation Mono", "Courier New", monospace;
+
+    /* Derived colors */
+    --divider: color-mix(in oklab, var(--border) 55%, transparent);
+    --err-text: color-mix(in oklab, var(--err) 80%, var(--foreground));
+    --warn-text: color-mix(in oklab, var(--warn) 80%, var(--foreground));
+    --err-border: color-mix(in oklab, var(--err) 45%, var(--border));
+    --err-hover: color-mix(in oklab, var(--err) 12%, var(--background));
 }
 @media (prefers-color-scheme: dark) {
     :root {
@@ -49,149 +54,223 @@
     }
 }
 
-/* Spacing follows a 4px grid: 4, 8, 12, 16, 24, 32. */
-:root {
-    color-scheme: light dark;
-    --divider: color-mix(in oklab, var(--border) 55%, transparent);
+/* Expose the tokens as Tailwind colors: bg-card, text-muted-foreground, ... */
+@theme inline {
+    --color-background: var(--background);
+    --color-foreground: var(--foreground);
+    --color-card: var(--card);
+    --color-sidebar: var(--sidebar);
+    --color-primary: var(--primary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-secondary: var(--secondary);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-muted: var(--muted);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-accent: var(--accent);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-border: var(--border);
+    --color-input: var(--input);
+    --color-ring: var(--ring);
+    --color-ok: var(--ok);
+    --color-warn: var(--warn);
+    --color-err: var(--err);
+    --color-divider: var(--divider);
+    --color-err-text: var(--err-text);
+    --color-warn-text: var(--warn-text);
+    --color-err-border: var(--err-border);
+    --color-err-hover: var(--err-hover);
 }
 
-* {
-    box-sizing: border-box;
-    margin: 0;
-    padding: 0;
-}
-html,
-body,
-#root {
-    height: 100%;
-}
-body {
-    font: 14px/1.45 var(--font-sans);
-    background: var(--background);
-    color: var(--foreground);
-    -webkit-font-smoothing: antialiased;
-    user-select: none;
-}
-button,
-input,
-select {
-    font: inherit;
-    color: inherit;
-}
-button {
-    border: 0;
-    background: transparent;
-    cursor: pointer;
-}
-button:disabled {
-    cursor: default;
-    opacity: 0.45;
-}
-:focus-visible {
-    outline: 2px solid var(--ring);
-    outline-offset: 1px;
-}
-svg {
-    flex: none;
-}
-code {
-    font-family: var(--font-mono);
-    font-size: 0.9em;
-}
-h1 {
-    font-size: 20px;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-}
-h2 {
-    font-size: 14px;
-    font-weight: 600;
+@theme {
+    --font-sans:
+        ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji",
+        "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+    --font-mono:
+        ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+        "Liberation Mono", "Courier New", monospace;
 }
 
-/* Shell: floating sidebar panel + plain canvas, like the chat GUI */
-.shell {
-    display: flex;
-    gap: 8px;
-    height: 100%;
-    padding: 8px;
+/* Page-level defaults for elements App.jsx can't reach (html, body, #root)
+   and the app-wide focus ring. Everything else lives in the components. */
+@layer base {
+    html,
+    body,
+    #root {
+        @apply h-full;
+    }
+    body {
+        @apply bg-background text-foreground font-sans text-[14px]/[1.45] antialiased select-none;
+    }
+    :focus-visible {
+        @apply outline-2 outline-offset-1 outline-ring;
+    }
 }
-.sidebar {
-    width: 224px;
-    flex: none;
-    display: flex;
-    flex-direction: column;
-    padding: 16px 8px 8px;
-    background: var(--sidebar);
-    border-radius: 18px;
-}
-.brand {
-    display: flex;
+
+/* Shared component classes (formerly Tailwind class-string constants in
+   App.jsx): buttons, nav items, section heads, settings rows/fields,
+   status dot and message colours — plain CSS over the theme tokens. */
+
+/* Buttons */
+.btn {
+    display: inline-flex;
     align-items: center;
-    gap: 10px;
-    padding: 0 4px 16px;
-    font-size: 15px;
-    font-weight: 700;
+    justify-content: center;
+    gap: 8px;
+    border-radius: 999px;
+    border: 1px solid;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+        background-color 120ms ease,
+        opacity 120ms ease;
 }
-.brand-mark {
-    width: 28px;
-    height: 28px;
-    flex: none;
-    display: grid;
-    place-items: center;
-    border-radius: 50%;
-    background: var(--background);
-    font-size: 0;
-}
-.brand-mark svg {
+.btn svg {
     width: 15px;
     height: 15px;
 }
-.nav {
-    display: grid;
-    gap: 2px;
+.btn:disabled {
+    cursor: default;
+    opacity: 0.45;
 }
+.btn-default {
+    height: 36px;
+    padding: 0 16px;
+    border-color: var(--border);
+    background: var(--secondary);
+    color: var(--secondary-foreground);
+}
+.btn-default:not(:disabled):hover {
+    background: var(--accent);
+}
+.btn-quiet {
+    height: 32px;
+    padding: 0 12px;
+    border-color: transparent;
+    background: transparent;
+    color: var(--muted-foreground);
+}
+.btn-quiet:not(:disabled):hover {
+    background: var(--accent);
+}
+.btn-quiet:hover {
+    color: var(--foreground);
+}
+.btn-primary {
+    height: 36px;
+    padding: 0 16px;
+    border-color: var(--primary);
+    background: var(--primary);
+    color: var(--primary-foreground);
+}
+.btn-primary:not(:disabled):hover {
+    opacity: 0.88;
+}
+
+/* Sidebar nav */
 .nav-item {
     display: flex;
+    height: 36px;
+    width: 100%;
+    cursor: pointer;
     align-items: center;
     gap: 10px;
-    width: 100%;
-    height: 36px;
-    padding: 0 10px;
     border-radius: 10px;
+    padding: 0 10px;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
     text-align: left;
 }
 .nav-item svg {
     width: 16px;
     height: 16px;
 }
-.nav-item:hover:not(:disabled),
-.nav-item.active {
+.nav-item:not(:disabled):hover {
     background: var(--accent);
 }
-.nav-item.active {
-    font-weight: 500;
+.nav-item:disabled {
+    cursor: default;
+    opacity: 0.45;
 }
-.sidebar-foot {
-    margin-top: auto;
-    display: grid;
-    gap: 8px;
+@media (max-width: 861px) {
+    .nav-label {
+        display: none;
+    }
 }
-.server {
+
+/* Section headings */
+.section-head {
+    margin-bottom: 8px;
     display: flex;
+    min-height: 32px;
     align-items: center;
-    gap: 10px;
-    padding: 12px 10px 4px;
+    justify-content: space-between;
+    padding-left: 16px;
+}
+
+/* Settings rows + fields */
+.field-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    padding-left: 16px;
+    padding-right: 12px;
     border-top: 1px solid var(--divider);
-    color: var(--muted-foreground);
-    font-size: 12.5px;
+}
+.field-row:first-child {
+    border-top: none;
+}
+.field-row-short {
+    height: 48px;
+    align-items: center;
+}
+.field-row-tall {
+    min-height: 112px;
+    align-items: flex-start;
+    padding-top: 8px;
+    padding-bottom: 8px;
+}
+.field {
+    width: 192px;
+    border-radius: 10px;
+    border: 1px solid var(--input);
+    background: transparent;
+    padding-left: 10px;
+    padding-right: 10px;
+    font: inherit;
+    color: var(--foreground);
     font-variant-numeric: tabular-nums;
 }
+.field-input {
+    height: 32px;
+    text-align: right;
+}
+.field-select {
+    height: 32px;
+}
+.field-select option {
+    background: var(--card);
+    color: var(--foreground);
+}
+.field-textarea {
+    min-height: 88px;
+    resize: vertical;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    text-align: left;
+    line-height: 1.45;
+}
+
+/* Status dot + footer message colours */
 .dot {
+    margin-left: 4px;
+    margin-right: 4px;
     width: 8px;
     height: 8px;
-    margin: 0 4px;
     flex: none;
-    border-radius: 50%;
+    border-radius: 999px;
     background: var(--muted-foreground);
 }
 .dot.ok {
@@ -203,289 +282,12 @@ h2 {
 .dot.err {
     background: var(--err);
 }
-
-/* Main */
-.main {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-}
-.scroll {
-    flex: 1;
-    overflow-y: auto;
-    scrollbar-gutter: stable both-edges;
-}
-.column {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 32px;
-    max-width: 688px;
-    margin: 0 auto;
-    padding: 32px 24px;
-}
-.section-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    min-height: 32px;
-    margin-bottom: 8px;
-    padding-left: 16px;
-}
-.note {
-    color: var(--muted-foreground);
-    font-size: 12.5px;
-}
-
-/* Model library: plain rows, like recent conversations */
-.model-list {
-    list-style: none;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 2px;
-}
-.model {
-    display: flex;
-    align-items: center;
-    gap: 16px;
-    width: 100%;
-    height: 44px;
-    padding: 0 16px;
-    border-radius: 12px;
-    text-align: left;
-}
-.model:hover {
-    background: var(--accent);
-}
-.model[aria-pressed="true"] {
-    background: var(--secondary);
-}
-.model-name {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-weight: 500;
-}
-.model-meta {
-    display: flex;
-    gap: 16px;
-    color: var(--muted-foreground);
-    font-size: 12.5px;
-    font-variant-numeric: tabular-nums;
-}
-.model-size {
-    min-width: 56px;
-    text-align: right;
-}
-.check {
-    display: flex;
-    width: 16px;
-    flex: none;
-    visibility: hidden;
-}
-.model[aria-pressed="true"] .check {
-    visibility: visible;
-}
-
-/* Launch settings: composer-style large-radius panel */
-.settings {
-    border: 1px solid var(--border);
-    border-radius: 20px;
-    background: var(--card);
-    padding: 4px 0;
-}
-.settings:disabled {
-    opacity: 0.55;
-}
-.row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    height: 48px;
-    padding: 0 12px 0 16px;
-}
-.row + .row {
-    border-top: 1px solid var(--divider);
-}
-.row input,
-.row select,
-.row textarea {
-    width: 192px;
-    height: 32px;
-    padding: 0 10px;
-    border: 1px solid var(--input);
-    border-radius: 10px;
-    background: transparent;
-    font-variant-numeric: tabular-nums;
-}
-.row textarea {
-    height: auto;
-    min-height: 88px;
-    padding: 6px 10px;
-    line-height: 1.45;
-    resize: vertical;
-    text-align: left;
-}
-.row.tall {
-    height: auto;
-    min-height: 112px;
-    align-items: flex-start;
-    padding-top: 8px;
-    padding-bottom: 8px;
-}
-.row select option {
-    background: var(--card);
-    color: var(--foreground);
-}
-.row input {
-    text-align: right;
-}
-
-/* Buttons: pills, like the composer's round controls */
-.btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    height: 36px;
-    padding: 0 16px;
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    background: var(--secondary);
-    color: var(--secondary-foreground);
-    font-weight: 500;
-    white-space: nowrap;
-    transition:
-        background 120ms ease,
-        opacity 120ms ease;
-}
-.btn svg {
-    width: 15px;
-    height: 15px;
-}
-.btn:hover:not(:disabled) {
-    background: var(--accent);
-}
-.btn.quiet {
-    height: 32px;
-    padding: 0 12px;
-    background: transparent;
-    border-color: transparent;
-    color: var(--muted-foreground);
-}
-.btn.quiet:hover {
-    color: var(--foreground);
-}
-.btn.primary {
-    background: var(--primary);
-    border-color: var(--primary);
-    color: var(--primary-foreground);
-}
-.btn.primary:hover:not(:disabled) {
-    background: var(--primary);
-    opacity: 0.88;
-}
-
-/* Pinned action bar. Reserves the same gutter as .scroll so edges line up. */
-.actionbar {
-    padding: 0 24px 16px;
-    overflow: hidden;
-    scrollbar-gutter: stable both-edges;
-}
-.actionbar::before,
-.actionbar > * {
-    max-width: 640px;
-    margin-inline: auto;
-}
-.actionbar::before {
-    content: "";
-    display: block;
-    border-top: 1px solid var(--divider);
-    margin-bottom: 12px;
-}
-.actionbar-row {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 8px;
-}
 .message {
-    flex: 1;
-    min-width: 0;
-    max-height: 60px;
-    overflow-y: auto;
-    overflow-wrap: anywhere;
-    padding-left: 16px;
     color: var(--muted-foreground);
-    user-select: text;
 }
 .message.err {
-    color: color-mix(in oklab, var(--err) 80%, var(--foreground));
+    color: var(--err-text);
 }
 .message.warn {
-    color: color-mix(in oklab, var(--warn) 80%, var(--foreground));
-}
-progress {
-    display: block;
-    width: 100%;
-    height: 4px;
-    margin: 0 auto 12px;
-    appearance: none;
-    border: 0;
-    border-radius: 4px;
-    background: var(--secondary);
-}
-progress::-webkit-progress-bar {
-    background: var(--secondary);
-    border-radius: 4px;
-}
-progress::-webkit-progress-value {
-    background: var(--primary);
-    border-radius: 4px;
-}
-progress::-moz-progress-bar {
-    background: var(--primary);
-}
-
-/* Empty state */
-.empty {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 12px;
-    min-height: 100%;
-    padding: 32px 24px;
-    text-align: center;
-}
-.empty h1 {
-    font-size: 24px;
-}
-.empty p {
-    max-width: 400px;
-    color: var(--muted-foreground);
-}
-.empty .btn {
-    margin-top: 8px;
-}
-
-/* Narrow windows: icon-only sidebar */
-@media (max-width: 860px) {
-    .sidebar {
-        width: 56px;
-    }
-    .nav-label {
-        display: none;
-    }
-    .brand {
-        font-size: 0;
-    }
-}
-@media (max-width: 600px) {
-    .model-meta span:not(.model-size) {
-        display: none;
-    }
+    color: var(--warn-text);
 }
