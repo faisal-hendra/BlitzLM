@@ -2,6 +2,8 @@
 
 Local LLMs without the terminal.
 
+<img width="1078" height="793" alt="Screenshot 2026-12-29 at 17 56 32" src="https://github.com/user-attachments/assets/3353d1b4-f79b-49a5-adcd-3c7610387341" />
+
 BlitzLM is a small desktop app that looks after your llama.cpp runtimes and
 GGUF models, starts the server, and opens the llama.cpp chat UI in a normal window.
 No browser tabs, no Terminal window left open, no shell scripts, just click the app.
