@@ -1,10 +1,11 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
+
+// Keep it as it is.
 
 export default defineConfig({
-  plugins: [react()],
-  // Tauri serves the production build; the dev server runs on the port
-  // declared in src-tauri/tauri.conf.json (devUrl).
+  plugins: [react(), tailwindcss()],
   clearScreen: false,
   server: {
     port: 1420,
