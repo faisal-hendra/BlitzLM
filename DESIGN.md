@@ -1,8 +1,26 @@
 # BlitzLM — design draft
 
 Status: **P1 implemented** as a minimal Tauri app (Rust backend in
-`src-tauri/src/lib.rs`, vanilla JS launcher in `src-ui/`). The design
-decisions below are implemented as described; P2/P3 items are future work.
+`src-tauri/src/`, React launcher in `src/`). The design decisions below
+are implemented as described; P2/P3 items are future work.
+
+## Design rules
+
+These three rules outrank any conflicting detail below:
+
+1. **Mimic the llama.cpp chat GUI.** Layout, shapes, proportions and
+   theming borrow from the chat interface BlitzLM sits next to — floating
+   sidebar, centered column, pill controls, its colour tokens in both
+   light and dark. Don't invent a second visual language; the launcher
+   should feel like a sibling screen of the chat, instantly familiar to
+   anyone who has used it.
+2. **Instantly obvious to the average person.** One clear primary action
+   at a time, plain words, sensible defaults, no clutter. If a first-time
+   user has to stop and think — or read docs — the screen is wrong.
+   Empty states teach the single next step in one sentence.
+3. **The logo is a single generic thunderbolt.** Nothing else: no
+   wordmark lockups in the icon, no model or vendor branding. (Source:
+   `assets/icon.svg`.)
 
 ## Concept
 
@@ -51,13 +69,13 @@ Ollama (`~/.ollama`) and LM Studio (`~/.lmstudio`):
 
 On launch the app ensures `~/.blitzlm/` exists, then scans `models/`:
 
-1. **Exactly one model** → load it automatically. If a sibling
-   `*mmproj*.gguf` exists in the same folder, pair it as the vision
-   projector automatically.
-2. **Two or more models** → show the model picker (native list with
-   arch / quant / size / vision / runtime badges; last-used model
-   preselected; remembered choice per model thereafter).
-3. **No models** → show the import dialog immediately.
+1. **Exactly one model** → preselect it; the user presses Start (no
+   auto-load). If a sibling `*mmproj*.gguf` exists in the same folder,
+   pair it as the vision projector automatically.
+2. **Two or more models** → show the model picker (plain list with
+   arch / quant / size as text; last-used model preselected).
+3. **No models** → show the empty state with its single next step:
+   import a GGUF.
 
 Model detection: recursive `*.gguf` scan, grouped (split GGUFs
 `-00001-of-xxxxx` count as one model), mmproj/draft companions paired by
