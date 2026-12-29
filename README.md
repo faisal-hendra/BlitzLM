@@ -1,42 +1,94 @@
 # BlitzLM
 
-A generic native macOS wrapper around llama.cpp: manage llama.cpp runtimes
-and a local GGUF model library in `~/.blitzlm/`, start the right
-`llama-server` for the chosen model, and chat in the llama.cpp web UI
-embedded in a `WKWebView` window — no browser, no Terminal, no shell
-scripts at runtime.
+Local LLMs without the terminal gymnastics.
 
-- Any GGUF loads (vision mmproj companions paired automatically).
-- First run with no models opens the import dialog (clone-copy default).
-- One model → auto-loads; several → picker.
-- Missing runtime → automatically downloads the latest llama.cpp build
-  (upstream, or the PrismML fork when the model's packing requires it).
+BlitzLM is a small desktop app that looks after your llama.cpp runtimes and
+GGUF models, starts the right server for the model you pick, and opens the
+llama.cpp chat UI in a normal window. No browser tabs, no Terminal window
+left open, no shell scripts to babysit — just click the app.
 
-Status: **P1 implemented** (minimal Tauri app) — see [DESIGN.md](DESIGN.md).
+It doesn't care which model you run. Bonsai happened to be the first one,
+but anything that loads in llama.cpp loads here.
 
-## Build & run
+## What it does
 
-Requires Rust (cargo) and Node. The launcher UI is React + Vite
-(`src/App.jsx`), themed with the same design tokens as the llama.cpp
-web UI it sits next to:
+- **Finds your models.** Anything in `~/.blitzlm/models/` shows up in the
+  library — including files you drop in while the app is open (it watches
+  the folder). Split GGUFs count as one model, and an `mmproj` file sitting
+  next to a model is paired with it automatically for vision.
+- **Imports without wasting disk.** Hit *Import GGUF…* or drag files onto
+  the window. On APFS the copy is a clone (instant, ~zero extra space);
+  elsewhere it's a regular copy.
+- **Picks the right runtime.** A model can need stock upstream llama.cpp
+  or PrismML's fork (anything `PQ2_0`/`PTQ1_0`, for example). BlitzLM works
+  that out from the GGUF header, or you can choose a runtime yourself —
+  runtimes are listed by their folder name, whatever you called them.
+- **Downloads a runtime if you don't have one.** Empty runtime folder at
+  launch? It quietly fetches the latest build in the background. Manually
+  dropped-in runtimes work too: on macOS they're de-quarantined, `chmod
+  +x`'d and link-repaired the moment they're detected, so Gatekeeper
+  doesn't get in your way.
+- **Starts the server, opens the chat.** Tune context, GPU layers, port and
+  an optional system prompt first if you like. The system prompt is
+  injected by wrapping the model's own chat template, so it applies in the
+  chat window *and* to API clients. Quitting BlitzLM stops a server it
+  started; if one is already running, BlitzLM just attaches to it.
+- **Lives in your menu bar too.** The tray icon shows what's running and
+  can start your last model, stop the server, open the chat, or quit.
 
-```sh
-npm install                   # once, local toolchain (vite + tauri cli)
-npm run tauri -- dev          # run in development mode
-npm run tauri -- build        # release build -> src-tauri/target/release/bundle/
+The launcher is React, deliberately dressed to look like the llama.cpp
+chat GUI (same colours, same shapes) — except the chat window itself is the
+real thing, served by llama-server and titled, fittingly, "llama.cpp".
+
+## Where everything lives
+
+Everything BlitzLM needs is in one hidden folder in your home directory,
+same idea as Ollama's `~/.ollama`:
+
+```
+~/.blitzlm/
+├── models/     # your GGUFs (+ mmproj companions)
+├── runtime/    # llama.cpp builds, one folder per version
+├── downloads/  # staged downloads
+├── logs/       # server.log, app.log
+└── config.json # last model/runtime and your settings
 ```
 
-Install the macOS bundle with
-`cp -R src-tauri/target/release/bundle/macos/BlitzLM.app ~/Applications/`.
-The Rust backend (`src-tauri/src/lib.rs`) is deliberately minimal: model
-scanning + GGUF header parsing, clone-copy import, llama.cpp runtime
-auto-download (upstream or PrismML fork channel), `llama-server` spawn
-with health polling, and opening the server's own web UI in a native
-window. All user data lives in `~/.blitzlm/`; on first run, a previous
-Bonsai setup (`~/lmstudio-bonsai-2-27b-main/runtime`, `~/models/…`,
-`~/.lmstudio/models/…`) is migrated automatically.
+Delete the folder and BlitzLM forgets everything. That's the whole
+uninstall story — plus the app itself.
 
-Name note: "BlitzLM" was chosen after checking availability — GitHub
-username `blitzlm` is unregistered, and the exact name is only used by
-tiny unrelated repos. (The earlier candidate "EasyLM" was dropped:
-`young-geng/EasyLM` and the `easylm` GitHub org already exist.)
+## Building it
+
+You need Rust and Node. The Tauri CLI comes with the repo's dev
+dependencies, so there's nothing global to install:
+
+```sh
+npm install                  # once
+npm run tauri -- dev         # run it while you tinker
+npm run tauri -- build       # release build
+```
+
+On macOS, copy the finished app into place with:
+
+```sh
+cp -R src-tauri/target/release/bundle/macos/BlitzLM.app ~/Applications/
+```
+
+(If the DMG step ever flakes out because Finder is busy, build just the app
+with `npm run tauri -- build --bundles app` — that's the bundle used here.
+macOS/Apple Silicon is the tested path; the Windows/Linux code paths exist
+but haven't had the same workout yet.)
+
+## Under the hood
+
+Not much, on purpose. The Rust backend is a handful of small modules —
+`models` (scanning + GGUF parsing), `runtimes` (discovery, downloads,
+dequarantine), `server` (spawn/health/stop), `watcher` (instant library
+updates), `tray`, `import`, `commands` — and the React side is a single
+launcher screen. llama.cpp does all the actual inference; BlitzLM just
+keeps it organised and out of your way. Design notes and history live in
+[DESIGN.md](DESIGN.md).
+
+And the name: it was "EasyLM" until a quick availability check found that
+name very taken (a popular JAX training framework, a GitHub org, several
+domains). BlitzLM was free — GitHub username, domains, the lot.
